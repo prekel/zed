@@ -75,6 +75,7 @@ async fn close_session_and_drain(
 
 pub struct AcpConnection {
     id: AgentId,
+    command: Option<project::agent_server_store::AgentServerCommand>,
     telemetry_id: SharedString,
     agent_version: Option<SharedString>,
     connection: ConnectionTo<Agent>,
@@ -736,7 +737,7 @@ impl AcpConnection {
                 "label": "gemini /auth",
                 "command": original_command.path.to_string_lossy(),
                 "args": gemini_args,
-                "env": original_command.env.unwrap_or_default(),
+                "env": original_command.env.clone().unwrap_or_default(),
             });
             let meta = acp_v2::Meta::from_iter([("terminal-auth".to_string(), value)]);
             vec![acp_v2::AuthMethod::Agent(
@@ -757,6 +758,7 @@ impl AcpConnection {
         let auth_status = auth_status.filter(|_| response.agent_capabilities.auth.status.is_some());
         let result = Self {
             id: agent_id,
+            command: Some(original_command),
             auth_methods,
             auth_status,
             agent_server_store,
@@ -780,6 +782,10 @@ impl AcpConnection {
         };
         cx.update(|cx| result.refresh_auth_status(cx));
         Ok(result)
+    }
+
+    pub fn launch_command(&self) -> Option<&project::agent_server_store::AgentServerCommand> {
+        self.command.as_ref()
     }
 
     pub fn prompt_capabilities(&self) -> acp_v2::PromptCapabilities {
@@ -807,6 +813,7 @@ impl AcpConnection {
 
         Self {
             id: agent_id,
+            command: None,
             telemetry_id: "test".into(),
             agent_version: None,
             connection,

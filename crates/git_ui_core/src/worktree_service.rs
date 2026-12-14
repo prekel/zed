@@ -920,6 +920,18 @@ pub fn handle_switch_worktree(
         return;
     }
 
+    switch_worktree_workspace(workspace, action, window, fallback_focused_dock, cx)
+        .detach_and_log_err(cx);
+}
+
+pub fn switch_worktree_workspace(
+    workspace: &mut Workspace,
+    action: &zed_actions::SwitchWorktree,
+    window: &mut gpui::Window,
+    fallback_focused_dock: Option<DockPosition>,
+    cx: &mut gpui::Context<Workspace>,
+) -> Task<anyhow::Result<Entity<Workspace>>> {
+    let project = workspace.project().clone();
     let previous_state =
         workspace.capture_state_for_worktree_switch(window, fallback_focused_dock, cx);
     let workspace_handle = workspace.weak_handle();
@@ -964,7 +976,6 @@ pub fn handle_switch_worktree(
 
         result
     })
-    .detach_and_log_err(cx);
 }
 
 async fn do_create_worktree(

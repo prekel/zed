@@ -399,6 +399,8 @@ actions!(
         ImportThreadsFromOtherChannels,
         /// Starts a new terminal thread.
         NewTerminalThread,
+        /// Moves the idle OpenCode thread to another local Git worktree.
+        MoveThreadToWorktree,
     ]
 );
 

@@ -1,0 +1,682 @@
+use super::*;
+use anyhow::{bail, ensure};
+use git::repository::Worktree as GitWorktree;
+use gpui::DismissEvent;
+use picker::{Picker, PickerDelegate};
+use project::agent_server_store::AgentServerCommand;
+use std::path::Path;
+use ui::{ListItem, ListItemSpacing};
+use util::paths::PathStyle;
+use workspace::notifications::DetachAndPromptErr as _;
+
+pub(super) fn is_opencode(view: &ConversationView, cx: &App) -> bool {
+    view.root_thread(cx).is_some_and(|thread| {
+        thread
+            .read(cx)
+            .connection()
+            .telemetry_id()
+            .eq_ignore_ascii_case("opencode")
+    })
+}
+
+#[derive(Clone)]
+struct Destination {
+    path: PathBuf,
+    name: SharedString,
+    branch: SharedString,
+}
+
+impl Destination {
+    fn choices(worktrees: &[GitWorktree], source: &Path) -> Vec<Self> {
+        let main = worktrees
+            .iter()
+            .find(|tree| tree.is_main)
+            .map(|tree| tree.path.as_path());
+        worktrees
+            .iter()
+            .filter(|tree| !tree.is_bare && tree.path != source)
+            .map(|tree| Self {
+                path: tree.path.clone(),
+                name: tree.directory_name(main, PathStyle::local()).into(),
+                branch: tree.display_name().to_owned().into(),
+            })
+            .collect()
+    }
+}
+
+pub(super) struct DestinationPicker {
+    targets: Vec<Destination>,
+    matches: Vec<usize>,
+    selected: usize,
+    choice: async_channel::Sender<Destination>,
+}
+
+impl DestinationPicker {
+    fn filter(&mut self, query: &str) {
+        let query = query.trim().to_lowercase();
+        self.matches = self
+            .targets
+            .iter()
+            .enumerate()
+            .filter(|(_, target)| {
+                target.name.to_lowercase().contains(&query)
+                    || target.branch.to_lowercase().contains(&query)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        self.selected = 0;
+    }
+
+    fn destination(&self, index: usize) -> Option<&Destination> {
+        self.targets.get(*self.matches.get(index)?)
+    }
+}
+
+impl PickerDelegate for DestinationPicker {
+    type ListItem = ListItem;
+
+    fn name() -> &'static str {
+        "Move Thread to Worktree"
+    }
+
+    fn placeholder_text(&self, _: &mut Window, _: &mut App) -> Arc<str> {
+        "Move to worktree…".into()
+    }
+
+    fn match_count(&self) -> usize {
+        self.matches.len()
+    }
+
+    fn selected_index(&self) -> usize {
+        self.selected
+    }
+
+    fn set_selected_index(&mut self, index: usize, _: &mut Window, _: &mut Context<Picker<Self>>) {
+        self.selected = index;
+    }
+
+    fn update_matches(
+        &mut self,
+        query: String,
+        _: &mut Window,
+        _: &mut Context<Picker<Self>>,
+    ) -> Task<()> {
+        self.filter(&query);
+        Task::ready(())
+    }
+
+    fn confirm(&mut self, _: bool, _: &mut Window, cx: &mut Context<Picker<Self>>) {
+        if let Some(target) = self.destination(self.selected) {
+            self.choice.try_send(target.clone()).log_err();
+            cx.emit(DismissEvent);
+        }
+    }
+
+    fn dismissed(&mut self, _: &mut Window, _: &mut Context<Picker<Self>>) {
+        self.choice.close();
+    }
+
+    fn render_match(
+        &self,
+        index: usize,
+        selected: bool,
+        _: &mut Window,
+        _: &mut Context<Picker<Self>>,
+    ) -> Option<ListItem> {
+        let target = self.destination(index)?;
+        Some(
+            ListItem::new(index)
+                .inset(true)
+                .spacing(ListItemSpacing::Sparse)
+                .toggle_state(selected)
+                .start_slot(
+                    Icon::new(IconName::GitWorktree)
+                        .size(IconSize::Small)
+                        .color(if selected {
+                            Color::Accent
+                        } else {
+                            Color::Muted
+                        }),
+                )
+                .child(Label::new(target.name.clone()).truncate())
+                .when(target.branch != target.name, |item| {
+                    item.end_slot(
+                        h_flex()
+                            .gap_1()
+                            .pr_1()
+                            .child(
+                                Icon::new(IconName::GitBranch)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Muted),
+                            )
+                            .child(
+                                Label::new(target.branch.clone())
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted)
+                                    .truncate(),
+                            ),
+                    )
+                }),
+        )
+    }
+
+    fn render_footer(&self, _: &mut Window, cx: &mut Context<Picker<Self>>) -> Option<AnyElement> {
+        Some(
+            h_flex()
+                .w_full()
+                .border_t_1()
+                .border_color(cx.theme().colors().border_variant)
+                .px_2p5()
+                .py_1p5()
+                .child(
+                    Label::new("Files and absolute paths stay unchanged")
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+struct Session {
+    command: AgentServerCommand,
+    id: acp_v2::SessionId,
+    source: PathBuf,
+}
+
+impl Session {
+    async fn choose_worktree(
+        &self,
+        project: &Entity<Project>,
+        panel: &WeakEntity<AgentPanel>,
+        id: ThreadId,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<Option<(Destination, Arc<Path>)>> {
+        let repository = project
+            .read_with(cx, |project, cx| project.active_repository(cx))
+            .context("No Git repository")?;
+        let common = repository.read_with(cx, |repo, _| {
+            ensure!(
+                repo.work_directory_abs_path.as_ref() == self.source,
+                "Open the Git worktree root"
+            );
+            anyhow::Ok(repo.common_dir_abs_path.clone())
+        })?;
+        let worktrees = repository.update(cx, |repo, _| repo.worktrees()).await??;
+        let targets = Destination::choices(&worktrees, &self.source);
+        ensure!(!targets.is_empty(), "Create another Git worktree first");
+        let (choice, receiver) = async_channel::bounded(1);
+        let picker_id = panel.update_in(cx, |panel, window, cx| {
+            ensure!(panel.movable_thread(cx)?.0 == id, "Active thread changed");
+            let delegate = DestinationPicker {
+                targets,
+                matches: Vec::new(),
+                selected: 0,
+                choice,
+            };
+            let picker = cx.new(|cx| {
+                Picker::uniform_list(delegate, window, cx)
+                    .popover()
+                    .initial_width(rems(20.))
+                    .max_height(rems(22.))
+                    .show_scrollbar(true)
+                    .reopenable(false, cx)
+            });
+            window.focus(&picker.focus_handle(cx), cx);
+            let picker_id = picker.entity_id();
+            panel.move_picker = Some(picker);
+            cx.notify();
+            anyhow::Ok(picker_id)
+        })??;
+        let choice = receiver.recv().await;
+        panel.update_in(cx, |panel, window, cx| {
+            if let Some(picker) = panel
+                .move_picker
+                .take_if(|picker| picker.entity_id() == picker_id)
+            {
+                if picker.focus_handle(cx).contains_focused(window, cx) {
+                    window.focus(&panel.focus_handle(cx), cx);
+                }
+                cx.notify();
+            }
+        })?;
+        let Ok(destination) = choice else {
+            return Ok(None);
+        };
+        let path = destination.path.clone();
+        ensure!(
+            cx.background_spawn(async move { path.is_dir() }).await,
+            "The selected worktree no longer exists"
+        );
+        Ok(Some((destination, common)))
+    }
+
+    async fn api(
+        &self,
+        destination: Option<&Path>,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<Vec<u8>> {
+        let mut command = util::command::new_command(&self.command.path);
+        command.current_dir(&self.source).kill_on_drop(true);
+        if let Some(env) = &self.command.env {
+            command.envs(env);
+        }
+        command
+            .arg("api")
+            .arg(if destination.is_some() {
+                "session.move"
+            } else {
+                "session.get"
+            })
+            .arg("--param")
+            .arg(format!("sessionID={}", self.id.0));
+        if let Some(path) = destination {
+            command.arg("--data").arg(serde_json::to_string(
+                &serde_json::json!({"directory":path}),
+            )?);
+        }
+        let output = futures::select! {
+            result = command.output().fuse() => result.context("Could not run OpenCode")?,
+            _ = cx.background_executor().timer(Duration::from_secs(20)).fuse() => bail!("OpenCode API timed out"),
+        };
+        ensure!(
+            output.status.success(),
+            "OpenCode API failed ({}): {}{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr),
+            String::from_utf8_lossy(&output.stdout)
+        );
+        Ok(output.stdout)
+    }
+
+    async fn location(&self, cx: &mut AsyncWindowContext) -> Result<PathBuf> {
+        let bytes = self.api(None, cx).await?;
+        session_location(&bytes, &self.id.0)
+    }
+
+    async fn relocate(&self, destination: &Path, cx: &mut AsyncWindowContext) -> Result<()> {
+        let current = self.location(cx).await?;
+        if current == destination {
+            // Recover a move interrupted between OpenCode and the Zed metadata write.
+            return Ok(());
+        }
+        ensure!(
+            current == self.source,
+            "OpenCode already moved this session to {}",
+            current.display()
+        );
+        // OpenCode 2.2 can acknowledge a queued move before the location changes.
+        let result = self.api(Some(destination), cx).await;
+        for attempt in 0..15 {
+            let path = match self.location(cx).await {
+                Ok(path) => path,
+                Err(error) if attempt < 2 => {
+                    log::warn!("Could not verify session location: {error:#}");
+                    cx.background_executor().timer(Duration::from_millis(250)).await;
+                    continue;
+                }
+                Err(error) => return Err(error.context("Could not verify the move. Check the session directory in OpenCode before continuing")),
+            };
+            if path == destination {
+                if let Err(error) = result {
+                    log::warn!("OpenCode confirmed the move despite a command error: {error:#}");
+                }
+                return Ok(());
+            }
+            ensure!(
+                path == self.source,
+                "Session moved elsewhere to {}",
+                path.display()
+            );
+            if result.is_err() && attempt >= 2 {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+        }
+        result?;
+        bail!("OpenCode did not confirm the new working directory")
+    }
+}
+
+fn session_location(bytes: &[u8], id: &str) -> Result<PathBuf> {
+    #[derive(serde::Deserialize)]
+    struct Response {
+        data: SessionInfo,
+    }
+    #[derive(serde::Deserialize)]
+    struct SessionInfo {
+        id: String,
+        time: Activity,
+        location: Location,
+    }
+    #[derive(serde::Deserialize)]
+    struct Activity {
+        busy: Option<u64>,
+        idle: Option<u64>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Location {
+        directory: PathBuf,
+    }
+
+    let Response { data } = serde_json::from_slice(bytes)?;
+    ensure!(data.id == id, "Unexpected OpenCode session ID");
+    ensure!(
+        data.time.busy <= data.time.idle,
+        "OpenCode is still working"
+    );
+    ensure!(
+        data.location.directory.is_absolute(),
+        "Invalid session directory"
+    );
+    Ok(data.location.directory)
+}
+
+impl AgentPanel {
+    fn movable_thread(&self, cx: &App) -> Result<(ThreadId, Session)> {
+        let project = self.project.read(cx);
+        ensure!(
+            project.is_local() && !project.is_via_collab(),
+            "Only local Git worktrees are supported"
+        );
+        let view = self
+            .active_conversation_view()
+            .context("Open an OpenCode thread first")?
+            .read(cx);
+        ensure!(is_opencode(view, cx), "Only OpenCode threads can be moved");
+        let thread = view
+            .root_thread(cx)
+            .context("Wait for the thread to load")?;
+        let thread = thread.read(cx);
+        ensure!(
+            !thread.is_draft_thread()
+                && thread.is_idle_for_retention()
+                && !thread.is_observation_closed()
+                && !view.has_saved_input()
+                && !view.has_pending_selections()
+                && self.editor_text(view.thread_id, cx).is_none()
+                && view
+                    .root_thread_view()
+                    .is_some_and(|view| !view.read(cx).has_queued_messages()),
+            "Finish the current request and send or clear pending input before moving"
+        );
+        let connection = thread
+            .connection()
+            .clone()
+            .downcast::<agent_servers::AcpConnection>()
+            .context("OpenCode ACP v1 is required")?;
+        let command = connection
+            .launch_command()
+            .context("Missing OpenCode command")?
+            .clone();
+        ensure!(
+            command.args == ["acp"],
+            "Configure OpenCode with the acp argument"
+        );
+        let paths = project.default_path_list(cx);
+        let [source] = paths.paths() else {
+            bail!("Open one Git worktree root at a time")
+        };
+        ensure!(
+            thread.work_dirs() == Some(&paths),
+            "Session and workspace directories differ"
+        );
+        let store = ThreadMetadataStore::global(cx);
+        let metadata = store
+            .read(cx)
+            .entry(view.thread_id)
+            .context("Thread is not saved")?;
+        ensure!(
+            !metadata.archived
+                && metadata.remote_connection.is_none()
+                && metadata.session_id.as_ref() == Some(thread.session_id())
+                && metadata.folder_paths() == &paths,
+            "Thread location has changed"
+        );
+        Ok((
+            view.thread_id,
+            Session {
+                command,
+                id: thread.session_id().clone(),
+                source: source.clone(),
+            },
+        ))
+    }
+
+    fn detach_for_move(
+        &mut self,
+        id: ThreadId,
+        session: &Session,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let (current, active) = self.movable_thread(cx)?;
+        ensure!(
+            current == id && active.id == session.id && active.source == session.source,
+            "Active thread changed"
+        );
+        let view_id = self
+            .active_conversation_view()
+            .context("Thread closed")?
+            .entity_id();
+        ThreadMetadataStore::global(cx).update(cx, |store, _| store.begin_move(id, view_id))?;
+        // set_base_view would retain the old session and allow it to be reused.
+        self.base_view = BaseView::Uninitialized;
+        self.refresh_base_view_subscriptions(window, cx);
+        self.remove_retained_thread(&id);
+        if self
+            .draft_thread
+            .as_ref()
+            .is_some_and(|draft| draft.read(cx).thread_id == id)
+        {
+            self.draft_thread = None;
+            self._draft_editor_observation = None;
+        }
+        self.serialize(cx);
+        cx.emit(AgentPanelEvent::ActiveViewChanged);
+        cx.notify();
+        anyhow::Ok(())
+    }
+
+    pub fn move_thread_to_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let source = self.workspace.clone();
+        let initial = self.movable_thread(cx);
+        let project = self.project.clone();
+        let multi = window.window_handle().downcast::<MultiWorkspace>();
+        cx.spawn_in(window, async move |panel, cx| {
+            let (id, session) = initial?;
+            let source = source.upgrade().context("Workspace closed")?;
+            let multi = multi.context("Missing workspace window")?;
+            let Some((target, common)) = session.choose_worktree(&project, &panel, id, cx).await?
+            else {
+                return Ok(());
+            };
+            let destination = target.path;
+            let target = source
+                .update_in(cx, |workspace, window, cx| {
+                    ensure!(
+                        workspace.active_worktree_creation().label.is_none(),
+                        "Worktree switch in progress"
+                    );
+                    Ok::<_, anyhow::Error>(
+                        git_ui_core::worktree_service::switch_worktree_workspace(
+                            workspace,
+                            &zed_actions::SwitchWorktree {
+                                display_name: target.name.to_string(),
+                                path: destination.clone(),
+                            },
+                            window,
+                            None,
+                            cx,
+                        ),
+                    )
+                })??
+                .await?;
+            let paths = PathList::new(std::slice::from_ref(&destination));
+            let (target_panel, worktree_paths) = target.read_with(cx, |workspace, cx| {
+                let project = workspace.project().read(cx);
+                ensure!(
+                    project.is_local()
+                        && project.default_path_list(cx) == paths
+                        && project.active_repository(cx).is_some_and(|repo| {
+                            let repo = repo.read(cx);
+                            repo.common_dir_abs_path == common
+                                && repo.work_directory_abs_path.as_ref() == destination
+                        }),
+                    "The destination must be a worktree of the same Git repository"
+                );
+                let panel = workspace
+                    .panel::<AgentPanel>(cx)
+                    .context("Missing destination agent panel")?;
+                anyhow::Ok((panel, project.worktree_paths(cx)))
+            })?;
+            let store = cx.update(|_, cx| ThreadMetadataStore::global(cx))?;
+            let source_panel = panel.upgrade().context("Source panel closed")?;
+            source_panel.update_in(cx, |panel, window, cx| {
+                panel.detach_for_move(id, &session, window, cx)
+            })??;
+
+            // Reopen through session/load even on failure. If the move was committed
+            // but its acknowledgement was lost, the old ACP view is no longer safe.
+            let result = session.relocate(&destination, cx).await;
+            let (workspace, destination_panel, outcome) = match result {
+                Ok(()) => {
+                    let saved = store.update(cx, |store, cx| {
+                        store.save_moved_thread(id, worktree_paths, cx)
+                    });
+                    let persisted = async { saved?.recv().await? }.await;
+                    (
+                        target,
+                        target_panel,
+                        persisted
+                            .context("OpenCode moved, but Zed could not persist the new location"),
+                    )
+                }
+                Err(error) => (source, source_panel, Err(error)),
+            };
+            let metadata = store
+                .update(cx, |store, _| {
+                    store.moving_threads.remove(&id);
+                    store.entry(id).cloned()
+                })
+                .context("OpenCode moved, but the Zed thread is missing")?;
+            multi.update(cx, |multi, window, cx| {
+                multi.activate(workspace.clone(), None, window, cx);
+                destination_panel.update(cx, |panel, cx| {
+                    let agent = Agent::Custom {
+                        id: metadata.agent_id.clone(),
+                    };
+                    let server = agent.server(panel.fs.clone(), panel.thread_store.clone());
+                    panel.connection_store.update(cx, |store, cx| {
+                        store.restart_connection(agent.clone(), server, cx)
+                    });
+                    panel.load_agent_thread(
+                        agent,
+                        id,
+                        Some(metadata.folder_paths().clone()),
+                        metadata.title,
+                        true,
+                        AgentThreadSource::AgentPanel,
+                        window,
+                        cx,
+                    );
+                });
+                workspace.update(cx, |workspace, cx| {
+                    workspace.focus_panel::<AgentPanel>(window, cx);
+                });
+            })?;
+            outcome
+        })
+        .detach_and_prompt_err("OpenCode thread move", window, cx, |_, _, _| None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn move_thread_filters_by_worktree_or_branch_and_keeps_the_exact_path() {
+        let root = std::env::temp_dir();
+        let tree = |path: &str, branch: &str| GitWorktree {
+            path: root.join(path),
+            is_main: path == "project",
+            ref_name: Some(format!("refs/heads/{branch}").into()),
+            sha: "1234567890".into(),
+            is_bare: false,
+        };
+        let main = tree("project", "trunk");
+        let source = tree("current", "current");
+        let nested = tree("mobile/project", "fix/login");
+        let other = tree("review", "review");
+        let mut bare = tree("bare", "bare");
+        bare.is_bare = true;
+        let targets = Destination::choices(
+            &[
+                main.clone(),
+                source.clone(),
+                nested.clone(),
+                other.clone(),
+                bare,
+            ],
+            &source.path,
+        );
+        let mut picker = DestinationPicker {
+            targets,
+            matches: Vec::new(),
+            selected: 0,
+            choice: async_channel::bounded(1).0,
+        };
+        picker.filter("");
+        assert_eq!(picker.match_count(), 3);
+        assert!(
+            picker
+                .targets
+                .iter()
+                .all(|target| !target.name.contains('/'))
+        );
+        for (query, expected) in [
+            ("TRUNK", &main),
+            ("Mobile", &nested),
+            (" login ", &nested),
+            ("review", &other),
+        ] {
+            picker.filter(query);
+            assert_eq!(picker.match_count(), 1);
+            assert_eq!(
+                picker.destination(0).map(|target| &target.path),
+                Some(&expected.path)
+            );
+        }
+        picker.filter("current");
+        assert!(picker.destination(0).is_none());
+    }
+
+    #[test]
+    fn move_thread_checks_identity_location_and_activity() {
+        let path = std::env::temp_dir();
+        let response = |time| {
+            serde_json::json!({"data":{
+                "id": "session", "location":{"directory":path}, "time":time
+            }})
+            .to_string()
+        };
+        let idle = response(serde_json::json!({"busy": 1, "idle": 2}));
+        assert_eq!(
+            session_location(idle.as_bytes(), "session").expect("idle session"),
+            path
+        );
+        assert!(session_location(idle.as_bytes(), "other").is_err());
+        for time in [
+            serde_json::json!({"busy": 3}),
+            serde_json::json!({"busy": 3, "idle": 1}),
+            serde_json::json!({"busy": "invalid"}),
+        ] {
+            assert!(session_location(response(time).as_bytes(), "session").is_err());
+        }
+        assert!(session_location(br#"{"data":{"id":"session","time":{}}}"#, "session").is_err());
+        assert!(session_location(b"not JSON", "session").is_err());
+    }
+}

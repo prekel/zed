@@ -105,6 +105,8 @@ use workspace::{
     notifications::NotifyTaskExt as _,
 };
 
+mod move_thread;
+
 struct AgentAccountLabels {
     status: watch::Receiver<Option<acp_v2::AuthStatusResponse>>,
     _updates: Task<()>,
@@ -513,6 +515,11 @@ pub fn init(cx: &mut App) {
                     if let Some(panel) = workspace.panel::<AgentPanel>(cx) {
                         workspace.focus_panel::<AgentPanel>(window, cx);
                         panel.update(cx, |panel, cx| panel.open_configuration(window, cx));
+                    }
+                })
+                .register_action(|workspace, _: &crate::MoveThreadToWorktree, window, cx| {
+                    if let Some(panel) = workspace.focus_panel::<AgentPanel>(window, cx) {
+                        panel.update(cx, |panel, cx| panel.move_thread_to_worktree(window, cx));
                     }
                 })
                 .register_action(|workspace, action: &NewExternalAgentThread, window, cx| {
@@ -1244,6 +1251,7 @@ pub struct AgentPanel {
     test_terminal_spawn_gate: Option<futures::channel::oneshot::Receiver<()>>,
     new_thread_menu_handle: PopoverMenuHandle<ContextMenu>,
     agent_panel_menu_handle: PopoverMenuHandle<ContextMenu>,
+    move_picker: Option<Entity<picker::Picker<move_thread::DestinationPicker>>>,
     _extension_subscription: Option<Subscription>,
     _project_subscription: Subscription,
     zoomed: bool,
@@ -1450,6 +1458,12 @@ impl AgentPanel {
                                 primary
                                     .or(fallback)
                                     .filter(|entry| !entry.archived)
+                                    .filter(|entry| {
+                                        !entry.agent_id.0.eq_ignore_ascii_case("opencode")
+                                            || info.work_dirs.as_ref().is_none_or(|paths| {
+                                                &PathList::deserialize(paths) == entry.folder_paths()
+                                            })
+                                    })
                                     .map(|entry| entry.thread_id)
                             });
                             match thread_id {
@@ -1665,6 +1679,7 @@ impl AgentPanel {
             test_terminal_spawn_gate: None,
             new_thread_menu_handle: PopoverMenuHandle::default(),
             agent_panel_menu_handle: PopoverMenuHandle::default(),
+            move_picker: None,
 
             _extension_subscription: extension_subscription,
             _project_subscription,
@@ -4571,6 +4586,9 @@ impl AgentPanel {
         cx: &mut Context<Self>,
     ) {
         if let Some(store) = ThreadMetadataStore::try_global(cx) {
+            if store.read(cx).moving_threads.contains(&thread_id) {
+                return;
+            }
             store.update(cx, |store, cx| {
                 store.unarchive(thread_id, cx);
             });
@@ -5814,6 +5832,13 @@ impl AgentPanel {
                                     });
                                 }
 
+                                if move_thread::is_opencode(conversation_view.read(cx), cx) {
+                                    menu = menu.action(
+                                        "Move Thread to Worktree…",
+                                        Box::new(crate::MoveThreadToWorktree),
+                                    );
+                                }
+
                                 menu = menu.separator();
                             }
                         }
@@ -6329,6 +6354,23 @@ impl AgentPanel {
             .border_b_1()
             .border_color(cx.theme().colors().border)
             .child(toolbar_content)
+            .when_some(self.move_picker.clone(), |toolbar, picker| {
+                toolbar.relative().child(
+                    div()
+                        .absolute()
+                        .right_1()
+                        .top(Tab::container_height(cx))
+                        .child(
+                            gpui::deferred(
+                                gpui::anchored()
+                                    .anchor(Anchor::TopRight)
+                                    .snap_to_window_with_margin(px(8.))
+                                    .child(div().occlude().child(picker)),
+                            )
+                            .with_priority(2),
+                        ),
+                )
+            })
     }
 
     fn should_render_trial_end_upsell(&self, cx: &mut Context<Self>) -> bool {
