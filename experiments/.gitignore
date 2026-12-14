@@ -1,0 +1,10 @@
+/sysroot/
+/sdk/
+/zed-move-profile/
+/__pycache__/
+/*.log
+/*.png
+/*.patch
+/demo-pid
+/demo-root
+/restart-demo

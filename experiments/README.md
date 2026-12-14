@@ -1,0 +1,34 @@
+# Moving OpenCode threads in Zed
+
+This branch builds on Zed v1.32.0. It targets OpenCode 2.2.1 configured as a local external agent named OpenCode with the single argument `acp`. Open a single Git worktree root and create the destination worktree first.
+
+Follow the [Linux development guide](https://zed.dev/docs/development/linux) to install the system dependencies. With Rust, Git, Python 3 and OpenCode on PATH, run these commands from the repository root.
+
+```sh
+./experiments/build-zed-local.sh --locked
+python3 experiments/demo.py
+```
+
+The demo uses three temporary Git worktrees, a separate OpenCode database, an isolated Zed profile and a deterministic local model. The real OpenCode executable handles ACP, session management and file tools.
+
+1. Press Ctrl+Alt+O and send `FIRST-TURN`. Wait for `MOCK-RESPONSE`.
+2. Press Ctrl+Alt+J. Right-click the thread and choose **Move Thread to Worktree…**. The command is also available from the active conversation menu and the Command Palette.
+3. Filter by worktree or branch name and press Enter to move to `other`. Escape cancels the selection.
+4. Send `SECOND-TURN`. Check that the agent read the marker in `other` and wrote `other/created.txt` only. The temporary root is printed by the demo.
+5. Check the original session ID in `trace.jsonl` under that root.
+
+To use the build with your usual OpenCode data, run `./experiments/run-zed-local.sh /absolute/path/to/worktree`. This creates a separate Zed profile. You can import OpenCode sessions via **Import Threads**, then open a session from history before moving it. Requests in this profile use your configured model and may incur charges.
+
+Only idle conversations can be moved. Zed verifies the destination of `opencode api session.move` with `session.get`, saves the same thread ID, then calls ACP `session/load`. Files stay in place. Absolute paths in the conversation can still reach the original worktree. If loading fails after a move, use Retry in the destination. An interruption between the OpenCode and Zed writes can leave their locations out of sync. Verify the directory with `opencode api session.get --param sessionID=ID` before continuing.
+
+## Regression tests
+
+```sh
+bash experiments/zed-env.sh cargo test -p agent_ui move_thread
+python3 experiments/acp_history_probe.py
+bash experiments/virtual-display.sh python3 -u experiments/gui_regression.py
+bash experiments/virtual-display.sh python3 -u experiments/sidebar_smoke.py
+bash experiments/virtual-display.sh python3 -u experiments/direct_smoke.py
+```
+
+Run the GUI scripts one at a time with the demo closed. They use Xvfb, xauth, xdotool, xwininfo, xwd, Python Pillow and 100% scaling. The SDK check uses a local Bun install for Linux x64. Run `python3 experiments/sdk_setup.py` once with network access, then `python3 experiments/sdk_probe.py`.
