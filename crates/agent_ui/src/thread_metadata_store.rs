@@ -550,8 +550,9 @@ pub struct ThreadMetadataStore {
     threads_by_session: HashMap<acp::SessionId, ThreadId>,
     reload_task: Option<Shared<Task<()>>>,
     is_loaded: bool,
-    conversation_subscriptions: HashMap<gpui::EntityId, Subscription>,
-    pending_thread_ops_tx: async_channel::Sender<DbOperation>,
+    conversation_subscriptions: HashMap<gpui::EntityId, (ThreadId, Subscription)>,
+    pub(crate) moving_threads: HashSet<ThreadId>,
+    pending_thread_ops_tx: async_channel::Sender<PendingWrite>,
     title_edits: HashMap<ThreadId, ThreadTitleEdit>,
     title_writes: HashMap<ThreadId, Rc<futures::lock::Mutex<()>>>,
     in_flight_archives: HashMap<ThreadId, (Task<()>, async_channel::Sender<()>)>,
@@ -563,6 +564,11 @@ struct ThreadTitleEdit {
     // A previous rename can be acknowledged while its replacement is still being typed.
     previous_override: Option<SharedString>,
 }
+
+type PendingWrite = (
+    DbOperation,
+    Option<async_channel::Sender<anyhow::Result<()>>>,
+);
 
 #[derive(Debug, PartialEq)]
 enum DbOperation {
@@ -945,6 +951,13 @@ impl ThreadMetadataStore {
     }
 
     fn save_internal(&mut self, metadata: ThreadMetadata) {
+        self.replace_cached_metadata(&metadata);
+        self.pending_thread_ops_tx
+            .try_send((DbOperation::Upsert(metadata), None))
+            .log_err();
+    }
+
+    fn replace_cached_metadata(&mut self, metadata: &ThreadMetadata) {
         if let Some(thread) = self.threads.get(&metadata.thread_id) {
             if thread.folder_paths() != metadata.folder_paths() {
                 if let Some(thread_ids) = self.threads_by_paths.get_mut(thread.folder_paths()) {
@@ -964,9 +977,6 @@ impl ThreadMetadataStore {
         }
 
         self.cache_thread_metadata(metadata.clone());
-        self.pending_thread_ops_tx
-            .try_send(DbOperation::Upsert(metadata))
-            .log_err();
     }
 
     fn cache_thread_metadata(&mut self, metadata: ThreadMetadata) {
@@ -990,6 +1000,37 @@ impl ThreadMetadataStore {
                 .or_default()
                 .insert(metadata.thread_id);
         }
+    }
+
+    pub(crate) fn begin_move(&mut self, id: ThreadId, view: gpui::EntityId) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self
+                .conversation_subscriptions
+                .iter()
+                .any(|(entity, (other, _))| *other == id && *entity != view)
+                && self.moving_threads.insert(id),
+            "Close other views of this thread before moving it"
+        );
+        // A menu or a cached element may still hold the old view after the switch.
+        self.conversation_subscriptions.remove(&view);
+        Ok(())
+    }
+
+    pub(crate) fn save_moved_thread(
+        &mut self,
+        id: ThreadId,
+        worktree_paths: WorktreePaths,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<async_channel::Receiver<anyhow::Result<()>>> {
+        let mut metadata = self.entry(id).cloned().context("Thread no longer exists")?;
+        metadata.worktree_paths = worktree_paths;
+        self.replace_cached_metadata(&metadata);
+        cx.notify();
+        let (sender, receiver) = async_channel::bounded(1);
+        self.pending_thread_ops_tx
+            .try_send((DbOperation::Upsert(metadata), Some(sender)))
+            .map_err(|_| anyhow::anyhow!("Thread database writer stopped"))?;
+        Ok(receiver)
     }
 
     pub fn update_working_directories(
@@ -1232,7 +1273,7 @@ impl ThreadMetadataStore {
                     .insert(*thread_id);
 
                 self.pending_thread_ops_tx
-                    .try_send(DbOperation::Upsert(thread.clone()))
+                    .try_send((DbOperation::Upsert(thread.clone()), None))
                     .log_err();
             }
         }
@@ -1355,7 +1396,7 @@ impl ThreadMetadataStore {
         self.threads.remove(&thread_id);
         self.title_edits.remove(&thread_id);
         self.pending_thread_ops_tx
-            .try_send(DbOperation::Delete(thread_id))
+            .try_send((DbOperation::Delete(thread_id), None))
             .log_err();
         crate::draft_prompt_store::delete(thread_id, cx).detach_and_log_err(cx);
         cx.notify();
@@ -1384,7 +1425,7 @@ impl ThreadMetadataStore {
     fn new(db: ThreadMetadataDb, cx: &mut Context<Self>) -> Self {
         let weak_store = cx.weak_entity();
 
-        cx.observe_new::<crate::ConversationView>(move |_view, _window, cx| {
+        cx.observe_new::<crate::ConversationView>(move |view, _window, cx| {
             let view_entity = cx.entity();
             let entity_id = view_entity.entity_id();
 
@@ -1404,30 +1445,38 @@ impl ThreadMetadataStore {
                 .update(cx, |this, cx| {
                     let subscription = cx.subscribe(&view_entity, Self::handle_conversation_event);
                     this.conversation_subscriptions
-                        .insert(entity_id, subscription);
+                        .insert(entity_id, (view.thread_id, subscription));
                 })
                 .ok();
         })
         .detach();
 
-        let (tx, rx) = async_channel::unbounded();
+        let (tx, rx) = async_channel::unbounded::<PendingWrite>();
         let _db_operations_task = cx.background_spawn({
             let db = db.clone();
             async move {
-                while let Ok(first_update) = rx.recv().await {
+                while let Ok((first_update, mut completion)) = rx.recv().await {
                     let mut updates = vec![first_update];
-                    while let Ok(update) = rx.try_recv() {
+                    // Do not coalesce a write awaiting confirmation with a later update.
+                    while completion.is_none()
+                        && let Ok((update, sender)) = rx.try_recv()
+                    {
                         updates.push(update);
+                        completion = sender;
                     }
-                    let updates = Self::dedup_db_operations(updates);
-                    for operation in updates {
-                        match operation {
-                            DbOperation::Upsert(metadata) => {
-                                db.save(metadata).await.log_err();
-                            }
-                            DbOperation::Delete(thread_id) => {
-                                db.delete(thread_id).await.log_err();
-                            }
+                    let last_id = updates.last().map(DbOperation::id);
+                    for operation in Self::dedup_db_operations(updates) {
+                        let id = operation.id();
+                        let result = match operation {
+                            DbOperation::Upsert(metadata) => db.save(metadata).await,
+                            DbOperation::Delete(thread_id) => db.delete(thread_id).await,
+                        };
+                        if Some(id) == last_id
+                            && let Some(sender) = completion.take()
+                        {
+                            sender.try_send(result).log_err();
+                        } else {
+                            result.log_err();
                         }
                     }
                 }
@@ -1443,6 +1492,7 @@ impl ThreadMetadataStore {
             reload_task: None,
             is_loaded: false,
             conversation_subscriptions: HashMap::default(),
+            moving_threads: HashSet::default(),
             pending_thread_ops_tx: tx,
             title_edits: HashMap::default(),
             title_writes: HashMap::default(),
@@ -1472,6 +1522,9 @@ impl ThreadMetadataStore {
     ) {
         let view = conversation_view.read(cx);
         let thread_id = view.thread_id;
+        if self.moving_threads.contains(&thread_id) {
+            return;
+        }
         let Some(thread) = view.root_thread(cx) else {
             return;
         };
@@ -2228,6 +2281,44 @@ mod tests {
         assert_eq!(rows[0].title.as_deref(), Some("Agent Generated Title"));
         assert_eq!(rows[0].title_override.as_deref(), Some("User Title"));
         assert_eq!(rows[0].title().as_deref(), Some("User Title"));
+    }
+
+    #[gpui::test]
+    async fn test_move_thread_persists_one_row_across_worktrees(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.run_until_parked();
+        let metadata = make_metadata(
+            "external-id",
+            "Original title",
+            Utc::now(),
+            PathList::new(&[Path::new("/main")]),
+        );
+        let id = metadata.thread_id;
+        let store = cx.update(|cx| ThreadMetadataStore::global(cx));
+        store.update(cx, |store, cx| store.save(metadata.clone(), cx));
+        for destination in ["/other", "/third", "/main"] {
+            let paths = PathList::new(&[Path::new(destination)]);
+            let saved = store.update(cx, |store, cx| {
+                store
+                    .save_moved_thread(id, WorktreePaths::from_folder_paths(&paths), cx)
+                    .expect("queue move")
+            });
+            saved
+                .recv()
+                .await
+                .expect("confirmation")
+                .expect("persist move");
+            store.read_with(cx, |store, _| {
+                let rows = store.db.list().expect("read database");
+                let [row] = rows.as_slice() else {
+                    panic!("expected exactly one thread")
+                };
+                assert_eq!(row.folder_paths(), &paths);
+                assert_eq!(row.thread_id, id);
+                assert_eq!(row.session_id, metadata.session_id);
+                assert_eq!(row.title, metadata.title);
+            });
+        }
     }
 
     #[gpui::test]

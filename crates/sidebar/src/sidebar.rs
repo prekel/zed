@@ -67,7 +67,7 @@ use unicode_segmentation::UnicodeSegmentation as _;
 use util::ResultExt as _;
 use util::path_list::PathList;
 use util::paths::PathExt as _;
-use workspace::notifications::NotifyTaskExt as _;
+use workspace::notifications::{DetachAndPromptErr as _, NotifyTaskExt as _};
 use workspace::{
     CloseWindow, FocusWorkspaceSidebar, MoveProjectDown, MoveProjectUp, MultiWorkspace,
     MultiWorkspaceEvent, NextProject, NextThread, Open, OpenMode, PreviousProject, PreviousThread,
@@ -953,6 +953,7 @@ pub struct Sidebar {
     thread_switcher: Option<Entity<ThreadSwitcher>>,
     _thread_switcher_subscriptions: Vec<gpui::Subscription>,
     pending_thread_activation: Option<agent_ui::ThreadId>,
+    pending_worktree_move: Option<gpui::Subscription>,
     /// Persists live thread statuses across rebuilds so that Running→Completed
     /// transitions can be detected even when the group is collapsed (and
     /// thread entries are not present in the list).
@@ -1135,6 +1136,7 @@ impl Sidebar {
             thread_switcher: None,
             _thread_switcher_subscriptions: Vec::new(),
             pending_thread_activation: None,
+            pending_worktree_move: None,
             live_thread_statuses: HashMap::new(),
             draft_kinds: HashMap::new(),
             view: SidebarView::default(),
@@ -4212,6 +4214,80 @@ impl Sidebar {
             })
     }
 
+    fn move_thread_to_worktree(
+        &mut self,
+        id: ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(multi) = self.multi_workspace.upgrade() else {
+            return;
+        };
+        let store = ThreadMetadataStore::global(cx);
+        let Some(metadata) = store.read(cx).entry(id).cloned() else {
+            return;
+        };
+        self.pending_worktree_move = None;
+        let open = multi.update(cx, |multi, cx| {
+            multi.find_or_create_local_workspace(
+                metadata.folder_paths().clone(),
+                None,
+                None,
+                OpenMode::Activate,
+                None,
+                window,
+                cx,
+            )
+        });
+        cx.spawn_in(window, async move |sidebar, cx| {
+            let workspace = open.await?;
+            sidebar.update_in(cx, |sidebar, window, cx| {
+                anyhow::ensure!(
+                    store.read(cx).entry(id).is_some_and(|entry| {
+                        !entry.archived
+                            && entry.session_id == metadata.session_id
+                            && entry.folder_paths() == metadata.folder_paths()
+                    }),
+                    "Thread location has changed"
+                );
+                sidebar.activate_thread_locally(&metadata, &workspace, false, window, cx);
+                let Some(panel) = workspace.read(cx).panel::<AgentPanel>(cx) else {
+                    anyhow::bail!("Agent panel unavailable");
+                };
+                let Some(view) = panel.read(cx).active_conversation_view().cloned() else {
+                    anyhow::bail!("Could not open the selected thread");
+                };
+                anyhow::ensure!(view.read(cx).parent_id() == id, "Active thread changed");
+                if view.read(cx).is_loading() {
+                    let panel = panel.downgrade();
+                    let workspace = workspace.downgrade();
+                    sidebar.pending_worktree_move =
+                        Some(
+                            cx.observe_in(&view, window, move |sidebar, view, window, cx| {
+                                if view.read(cx).is_loading() {
+                                    return;
+                                }
+                                sidebar.pending_worktree_move = None;
+                                if let Some(workspace) = workspace.upgrade()
+                                    && sidebar.is_active_workspace(&workspace, cx)
+                                    && let Some(panel) = panel.upgrade()
+                                    && panel.read(cx).active_conversation_view() == Some(&view)
+                                {
+                                    panel.update(cx, |panel, cx| {
+                                        panel.move_thread_to_worktree(window, cx)
+                                    });
+                                }
+                            }),
+                        );
+                } else {
+                    panel.update(cx, |panel, cx| panel.move_thread_to_worktree(window, cx));
+                }
+                anyhow::Ok(())
+            })?
+        })
+        .detach_and_prompt_err("OpenCode thread move", window, cx, |_, _, _| None);
+    }
+
     fn activate_thread_locally(
         &mut self,
         metadata: &ThreadMetadata,
@@ -6773,6 +6849,14 @@ impl Sidebar {
 
         let is_zed_thread = thread.metadata.agent_id.as_ref() == ZED_AGENT_ID.as_ref();
         let can_open_as_markdown = thread.is_live || is_zed_thread;
+        let can_move_thread = !can_request_stop
+            && thread
+                .metadata
+                .agent_id
+                .as_ref()
+                .eq_ignore_ascii_case("opencode")
+            && thread.metadata.remote_connection.is_none()
+            && thread.metadata.folder_paths().paths().len() == 1;
         let folder_paths = thread.metadata.folder_paths().clone();
 
         right_click_menu(context_menu_id)
@@ -6828,6 +6912,21 @@ impl Sidebar {
                                         .ok();
                                 }
                             });
+                        }
+
+                        if can_move_thread {
+                            let sidebar = sidebar.clone();
+                            menu = menu.entry(
+                                "Move Thread to Worktree…",
+                                None,
+                                move |window, cx| {
+                                    sidebar
+                                        .update(cx, |sidebar, cx| {
+                                            sidebar.move_thread_to_worktree(thread_id, window, cx);
+                                        })
+                                        .log_err();
+                                },
+                            );
                         }
 
                         if can_open_as_markdown {
