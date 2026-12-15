@@ -49,7 +49,9 @@ binary = Path(os.environ.get("TEST_ZED", base.parent / "target/debug/zed"))
 opened = main
 try:
     while True:
-        zed_process = subprocess.Popen([binary, opened], cwd=opened, env=env)
+        zed_process = subprocess.Popen(
+            [binary, opened], cwd=opened, env=env, start_new_session=True
+        )
         (base / "demo-pid").write_text(str(zed_process.pid))
         status = zed_process.wait()
         if not (base / "restart-demo").exists():

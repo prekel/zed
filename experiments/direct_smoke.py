@@ -31,7 +31,9 @@ def saved():
 
 
 print(root)
-child = subprocess.Popen([base / "run-zed-local.sh", main], env=env, cwd=main)
+child = subprocess.Popen(
+    [base / "run-zed-local.sh", main], env=env, cwd=main, start_new_session=True
+)
 (base / "demo-pid").write_text(str(child.pid))
 try:
     ui.window, ui.pid = ui.wait_for(ui.find_window)
@@ -40,8 +42,10 @@ try:
     assert root.name.startswith("opencode-move-history-")
     ui.send("Return")
     time.sleep(1)
+    log = profile / "logs/Zed.log"
     ui.send("ctrl+alt+o")
-    time.sleep(3)
+    ui.wait_for(lambda: log.exists() and 'connection; name="zed"' in log.read_text())
+    time.sleep(2)
     snap(ui.window, "direct-agent")
     ui.send((93, 602), "+FIRST-TURN", "Return")
     ui.wait_for(lambda: (root / "messages.jsonl").exists())
@@ -51,8 +55,9 @@ try:
     ui.send("ctrl+shift+p", "+move thread to worktree")
     snap(ui.window, "direct-palette")
     ui.send("Return")
+    time.sleep(0.7)
     snap(ui.window, "direct-picker")
-    ui.send("Return")
+    ui.send((295, 124))
     ui.wait_for(lambda: saved() == [(thread, session, str(other))])
     time.sleep(3)
     ui.send((93, 602), "+SECOND-TURN", "Return")
