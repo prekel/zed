@@ -117,13 +117,12 @@ class LLM(BaseHTTPRequestHandler):
                 {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
             ]
         else:
+            message = "MOCK-RESPONSE"
+            if "UNRELATED" in latest and (root / "session-link").exists():
+                message = f"[Open session]({(root / 'session-link').read_text()})"
             chunks = [
                 {"choices": [{"delta": {"role": "assistant"}, "finish_reason": None}]},
-                {
-                    "choices": [
-                        {"delta": {"content": "MOCK-RESPONSE"}, "finish_reason": None}
-                    ]
-                },
+                {"choices": [{"delta": {"content": message}, "finish_reason": None}]},
                 {"choices": [{"delta": {}, "finish_reason": "stop"}]},
             ]
         chunks.append(

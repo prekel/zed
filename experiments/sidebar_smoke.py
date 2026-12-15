@@ -1,5 +1,6 @@
 """Right-click an inactive OpenCode session in the real Threads Sidebar."""
 
+import argparse
 import subprocess
 import sys
 import time
@@ -15,15 +16,24 @@ def check_rows(destination):
     print("verified", destination, ui.rows())
 
 
-def right_click(y):
+def right_click(y, offset=40):
     assert run("getwindowpid", ui.window) == ui.pid
     assert run("getwindowfocus") == ui.window
     run("mousemove", "--window", ui.window, "75", str(y), "click", "3")
     time.sleep(0.5)
     snap(ui.window, "sidebar-menu-" + str(y))
-    ui.send((157, y + 40))
+    ui.send((157, y + offset))
 
 
+def clipboard():
+    return subprocess.check_output(
+        ["xclip", "-selection", "clipboard", "-out"], text=True, timeout=5
+    )
+
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--session-link", action="store_true")
+args = parser.parse_args()
 (base / "demo-pid").unlink(missing_ok=True)
 (base / "restart-demo").unlink(missing_ok=True)
 child = subprocess.Popen([sys.executable, "-u", base / "demo.py"])
@@ -39,6 +49,9 @@ try:
     ui.wait_for(lambda: len(ui.rows()) == 1)
     time.sleep(2)
     ((thread, session, _),) = ui.rows()
+    link = f"zed://agent/session/{session}"
+    if args.session_link:
+        (ui.root / "session-link").write_text(link)
     ui.send("ctrl+alt+j", "ctrl+alt+o")
     time.sleep(2)
     ui.send((390, 604), "+UNRELATED", "Return")
@@ -47,6 +60,12 @@ try:
     (unrelated,) = [row for row in ui.rows() if row[0] != thread]
     assert unrelated[1] != session
     check_rows("main")
+    if args.session_link:
+        right_click(140, 63)
+        assert clipboard() == session
+        right_click(140, 86)
+        assert clipboard() == link
+        print("Copied the inactive session ID and link", link)
     right_click(140)
     time.sleep(1)
     snap(ui.window, "sidebar-worktrees")
@@ -61,17 +80,65 @@ try:
     time.sleep(3)
     ui.send("ctrl+alt+j")
     previous = len(ui.loads())
-    right_click(172)
+    if args.session_link:
+        ui.send((82, 118))
+        ui.wait_for(
+            lambda: len(ui.loads()) > previous
+            and ui.loads()[-1]["sessionId"] == unrelated[1]
+        )
+        time.sleep(2)
+        snap(ui.window, "session-link-before")
+        ui.send((576, 50))
+        assert clipboard() == f"zed://agent/session/{unrelated[1]}"
+        previous = len(ui.loads())
+        ui.send((358, 149))
+    else:
+        right_click(172)
     ui.wait_for(lambda: len(ui.loads()) > previous)
     assert ui.loads()[-1]["sessionId"] == session
     time.sleep(2)
     snap(ui.window, "sidebar-back")
+    if args.session_link:
+        assert ui.loads()[-1]["cwd"] == str(ui.root / "other")
+        check_rows("other")
+        ui.send("ctrl+shift+p")
+        time.sleep(1)
+        ui.send("+agent copy session link")
+        snap(ui.window, "session-link-command")
+        ui.send("Return")
+        ui.wait_for(lambda: clipboard() == link, seconds=5)
+        ui.send((75, 85))
+        time.sleep(2)
+        snap(ui.window, "session-link-neighbor")
+        ui.send("ctrl+shift+p")
+        time.sleep(1)
+        ui.send("ctrl+v")
+        snap(ui.window, "session-link-palette")
+        ui.send("Return")
+        time.sleep(2)
+        snap(ui.window, "session-link-after")
+        check_rows("other")
+        ui.send("ctrl+alt+m")
     ui.send("+main", "Return")
     ui.wait_for(lambda: (thread, session, str(ui.root / "main")) in ui.rows())
     time.sleep(3)
     check_rows("main")
     assert ui.loads()[-1]["sessionId"] == session
     assert ui.loads()[-1]["cwd"] == str(ui.root / "main")
+    if args.session_link:
+        previous = len(ui.loads())
+        (base / "restart-demo").write_text(link)
+        ui.send("ctrl+q")
+        ui.window, ui.pid = ui.wait_for(lambda: ui.find_window(ui.pid))
+        ui.wait_for(
+            lambda: any(
+                load["sessionId"] == session and load["cwd"] == str(ui.root / "main")
+                for load in ui.loads()[previous:]
+            )
+        )
+        time.sleep(2)
+        check_rows("main")
+        snap(ui.window, "session-link-startup")
     print("PASS")
 finally:
     if child.poll() is None and hasattr(ui, "window"):

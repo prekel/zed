@@ -401,6 +401,8 @@ actions!(
         NewTerminalThread,
         /// Moves the idle OpenCode thread to another local Git worktree.
         MoveThreadToWorktree,
+        /// Copies a link to the current local OpenCode session.
+        CopySessionLink,
     ]
 );
 

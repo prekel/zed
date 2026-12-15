@@ -5382,6 +5382,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if url_or_path.starts_with(client::AGENT_SESSION_URL_PREFIX) {
+            window.dispatch_action(
+                Box::new(zed_actions::OpenZedUrl {
+                    url: url_or_path.into(),
+                }),
+                cx,
+            );
+            return;
+        }
+
         let mut open_abs_path = |this: &mut Self, path, cx: &mut _| {
             let url_or_path = url_or_path.to_owned();
             let task = this.open_abs_path(

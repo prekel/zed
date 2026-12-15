@@ -14575,6 +14575,12 @@ pub(crate) fn open_link(
         .strip_prefix('`')
         .and_then(|path| path.strip_suffix('`'))
         .unwrap_or(&url);
+    if path_url.starts_with(client::AGENT_SESSION_URL_PREFIX) {
+        workspace.update(cx, |workspace, cx| {
+            workspace.open_url_or_file(path_url, None, window, cx);
+        });
+        return;
+    }
     if let Some((path, fragment)) = file_link_parts(path_url, path_style) {
         if !path.is_empty() {
             let fragment_point = fragment
