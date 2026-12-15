@@ -1,0 +1,99 @@
+name: Build Zed with OpenCode worktree moves
+
+on:
+  push:
+    branches: [opencode-move-thread-v1.32.0]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-opencode-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.repository == 'prekel/zed'
+    name: ${{ matrix.platform }} x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Linux
+            runner: ubuntu-24.04
+            archive: zed-linux-x86_64.tar.gz
+          - platform: Windows
+            runner: windows-2025
+            archive: zed-windows-x86_64.zip
+    env:
+      CARGO_BUILD_JOBS: "4"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_RELEASE_FAST_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_FAST_OPT_LEVEL: "1"
+      CARGO_PROFILE_RELEASE_FAST_STRIP: debuginfo
+      RELEASE_CHANNEL: dev
+      ZED_RELEASE_CHANNEL: dev
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref == 'refs/heads/main' && 'opencode-move-thread-v1.32.0' || github.sha }}
+          persist-credentials: false
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: ./script/linux
+
+      - name: Cache Cargo downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+
+      - name: Build editor and CLI
+        shell: bash
+        run: |
+          git rev-parse HEAD
+          df -h .
+          rustc --version
+          cargo build --locked --profile release-fast -p zed -p cli
+          df -h .
+
+      - name: Package Linux
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p Zed/bin Zed/libexec
+          cp target/release-fast/zed Zed/libexec/zed-editor
+          cp target/release-fast/cli Zed/bin/zed
+          Zed/libexec/zed-editor --help > /dev/null
+          Zed/bin/zed --help > /dev/null
+          cp LICENSE-GPL LICENSE-APACHE Zed/
+          git rev-parse HEAD > Zed/COMMIT
+          tar -czf zed-linux-x86_64.tar.gz Zed
+          tar -tzf zed-linux-x86_64.tar.gz
+
+      - name: Package Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path Zed/bin -Force
+          Copy-Item target/release-fast/zed.exe Zed/Zed.exe
+          Copy-Item target/release-fast/cli.exe Zed/bin/zed.exe
+          Copy-Item target/release-fast/conpty.dll,target/release-fast/OpenConsole.exe Zed/
+          Copy-Item LICENSE-GPL,LICENSE-APACHE Zed/
+          git rev-parse HEAD | Set-Content Zed/COMMIT
+          Compress-Archive -Path Zed -DestinationPath zed-windows-x86_64.zip
+          tar -tf zed-windows-x86_64.zip
+
+      - name: Upload archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ matrix.archive }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
