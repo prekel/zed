@@ -1508,6 +1508,36 @@ fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut 
                 })
                 .detach_and_log_err(cx);
             }
+            OpenRequestKind::AgentSession { session_id } => {
+                cx.spawn(async move |cx| {
+                    let handle =
+                        workspace::get_any_active_multi_workspace(app_state, cx.clone()).await?;
+                    handle.update(cx, |multi, window, cx| {
+                        let sidebar = multi.sidebar().and_then(|sidebar| {
+                            sidebar.to_any().downcast::<sidebar::Sidebar>().ok()
+                        });
+                        if let Some(sidebar) = sidebar
+                            && !project::DisableAiSettings::get_global(cx).disable_ai
+                        {
+                            sidebar.update(cx, |sidebar, cx| {
+                                sidebar.open_session_link(session_id, window, cx)
+                            });
+                        } else {
+                            multi.workspace().update(cx, |workspace, cx| {
+                                workspace.show_toast(
+                                    Toast::new(
+                                        NotificationId::unique::<sidebar::Sidebar>(),
+                                        "Agent sessions are unavailable in this workspace",
+                                    )
+                                    .autohide(),
+                                    cx,
+                                );
+                            });
+                        }
+                    })
+                })
+                .detach_and_log_err(cx);
+            }
             OpenRequestKind::AgentPanel {
                 external_source_prompt,
             } => {

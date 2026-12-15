@@ -372,6 +372,17 @@ impl ThreadMetadata {
         self.session_id.is_none()
     }
 
+    pub fn session_link(&self) -> Option<String> {
+        if self.archived
+            || self.remote_connection.is_some()
+            || !self.agent_id.as_ref().eq_ignore_ascii_case("opencode")
+            || self.folder_paths().paths().len() != 1
+        {
+            return None;
+        }
+        client::agent_session_url(&self.session_id.as_ref()?.0)
+    }
+
     pub fn display_title(&self) -> SharedString {
         self.title()
             .unwrap_or_else(|| crate::DEFAULT_THREAD_TITLE.into())
@@ -2281,6 +2292,51 @@ mod tests {
         assert_eq!(rows[0].title.as_deref(), Some("Agent Generated Title"));
         assert_eq!(rows[0].title_override.as_deref(), Some("User Title"));
         assert_eq!(rows[0].title().as_deref(), Some("User Title"));
+    }
+
+    #[gpui::test]
+    async fn test_session_link_follows_moved_thread(cx: &mut TestAppContext) {
+        init_test(cx);
+        let mut metadata = make_metadata(
+            "ses_link_1",
+            "Private title",
+            Utc::now(),
+            PathList::new(&[Path::new("/main")]),
+        );
+        assert!(metadata.session_link().is_none());
+        metadata.agent_id = AgentId::new("OpenCode");
+        let link = metadata.session_link().expect("local OpenCode link");
+        assert_eq!(link, "zed://agent/session/ses_link_1");
+        let store = cx.update(|cx| ThreadMetadataStore::global(cx));
+        store.update(cx, |store, cx| store.save(metadata.clone(), cx));
+        let moved = PathList::new(&[Path::new("/other")]);
+        let saved = store.update(cx, |store, cx| {
+            store
+                .save_moved_thread(
+                    metadata.thread_id,
+                    WorktreePaths::from_folder_paths(&moved),
+                    cx,
+                )
+                .expect("queue move")
+        });
+        saved
+            .recv()
+            .await
+            .expect("confirmation")
+            .expect("persist move");
+        store.read_with(cx, |store, _| {
+            let current = store
+                .entry_by_session(&acp::SessionId::new("ses_link_1"))
+                .expect("moved session");
+            assert_eq!(current.session_link(), Some(link));
+            assert_eq!(current.folder_paths(), &moved);
+            assert_eq!(current.thread_id, metadata.thread_id);
+        });
+        metadata.archived = true;
+        assert!(metadata.session_link().is_none());
+        metadata.archived = false;
+        metadata.session_id = None;
+        assert!(metadata.session_link().is_none());
     }
 
     #[gpui::test]

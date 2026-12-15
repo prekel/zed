@@ -21,6 +21,14 @@ The demo uses three temporary Git worktrees, a separate OpenCode database, an is
 
 To use the build with your usual OpenCode data, run `./experiments/run-zed-local.sh /absolute/path/to/worktree`. This creates a separate Zed profile. You can import OpenCode sessions via **Import Threads**, then open a session from history before moving it. Requests in this profile use your configured model and may incur charges.
 
+## Local session links
+
+Right-click a saved OpenCode thread in the sidebar and choose **Copy Session ID** for its raw OpenCode ID or **Copy Session Link** for a link such as `zed://agent/session/ses_abc123`. Both commands are also in the thread menu. The link icon in the header copies the link to the current session.
+
+Paste a link into the Command Palette and press Enter, or click a Markdown link such as `[Open session](zed://agent/session/ses_abc123)` in an agent reply or a Markdown preview. From the repository root, `./experiments/run-zed-local.sh 'zed://agent/session/ses_abc123'` sends a link to the experimental profile. Replace the example ID with a real one.
+
+Links contain only the session ID. Zed looks up the current folder in the selected profile, so links survive worktree moves. They work for local, single-folder OpenCode sessions in that profile. Import missing sessions and restore archived threads before opening them. Links do not share conversations over the network. The launch script leaves the system handler for `zed://` unchanged.
+
 Only idle conversations can be moved. Zed verifies the destination of `opencode api session.move` with `session.get`, saves the same thread ID, then calls ACP `session/load`. Files stay in place. Absolute paths in the conversation can still reach the original worktree. If loading fails after a move, use Retry in the destination. An interruption between the OpenCode and Zed writes can leave their locations out of sync. Verify the directory with `opencode api session.get --param sessionID=ID` before continuing.
 
 ## Regression tests
@@ -30,10 +38,11 @@ bash experiments/zed-env.sh cargo test -p agent_ui move_thread
 python3 experiments/acp_history_probe.py
 bash experiments/virtual-display.sh python3 -u experiments/gui_regression.py
 bash experiments/virtual-display.sh python3 -u experiments/sidebar_smoke.py
+bash experiments/virtual-display.sh python3 -u experiments/sidebar_smoke.py --session-link
 bash experiments/virtual-display.sh python3 -u experiments/direct_smoke.py
 bash experiments/virtual-display.sh python3 -u experiments/direct_smoke.py --import-thread
 ```
 
 The import test closes the original Zed profile and restores the session in a fresh profile through **Import Threads**. It finds the destination by a branch name that differs from the folder name. It verifies the original OpenCode ID, the new profile’s thread ID across the move, the two prompts, and the destination file.
 
-Run the GUI scripts one at a time with the demo closed. They use Xvfb, xauth, xdotool, xwininfo, xwd, Python Pillow and 100% scaling. The SDK check uses a local Bun install for Linux x64. Run `python3 experiments/sdk_setup.py` once with network access, then `python3 experiments/sdk_probe.py`.
+Run the GUI scripts one at a time with the demo closed. They use Xvfb, xauth, xdotool, xwininfo, xwd, Python Pillow and 100% scaling. The session link test also needs xclip. The SDK check uses a local Bun install for Linux x64. Run `python3 experiments/sdk_setup.py` once with network access, then `python3 experiments/sdk_probe.py`.

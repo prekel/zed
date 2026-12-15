@@ -522,6 +522,27 @@ pub fn init(cx: &mut App) {
                         panel.update(cx, |panel, cx| panel.move_thread_to_worktree(window, cx));
                     }
                 })
+                .register_action(|workspace, _: &crate::CopySessionLink, _, cx| {
+                    let link = workspace
+                        .panel::<AgentPanel>(cx)
+                        .and_then(|panel| panel.read(cx).session_link(cx));
+                    let message = if let Some(link) = link {
+                        cx.write_to_clipboard(ClipboardItem::new_string(link));
+                        "Session link copied"
+                    } else {
+                        "Open a saved local OpenCode session first"
+                    };
+                    workspace.show_toast(
+                        workspace::Toast::new(
+                            workspace::notifications::NotificationId::unique::<
+                                crate::CopySessionLink,
+                            >(),
+                            message,
+                        )
+                        .autohide(),
+                        cx,
+                    );
+                })
                 .register_action(|workspace, action: &NewExternalAgentThread, window, cx| {
                     if let Some(panel) = workspace.panel::<AgentPanel>(cx) {
                         workspace.focus_panel::<AgentPanel>(window, cx);
@@ -4118,6 +4139,14 @@ impl AgentPanel {
         &self.retained_threads
     }
 
+    fn session_link(&self, cx: &App) -> Option<String> {
+        let id = self.visible_conversation_view()?.read(cx).parent_id();
+        ThreadMetadataStore::try_global(cx)?
+            .read(cx)
+            .entry(id)?
+            .session_link()
+    }
+
     pub fn active_conversation_view(&self) -> Option<&Entity<ConversationView>> {
         match &self.base_view {
             BaseView::AgentThread { conversation_view } => Some(conversation_view),
@@ -5736,6 +5765,7 @@ impl AgentPanel {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let can_copy_session_link = self.session_link(cx).is_some();
         let focus_handle = self.focus_handle(cx);
         // Resolve menu shortcuts at the thread root; the active editor can
         // shadow panel-level commands such as ManageSkills.
@@ -5843,6 +5873,21 @@ impl AgentPanel {
                                 }
 
                                 if move_thread::is_opencode(conversation_view.read(cx), cx) {
+                                    if let Some(thread) = conversation_view.read(cx).root_thread(cx)
+                                    {
+                                        let id = thread.read(cx).session_id().0.to_string();
+                                        menu = menu.entry("Copy Session ID", None, move |_, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                id.clone(),
+                                            ));
+                                        });
+                                    }
+                                    if can_copy_session_link {
+                                        menu = menu.action(
+                                            "Copy Session Link",
+                                            Box::new(crate::CopySessionLink),
+                                        );
+                                    }
                                     menu = menu.action(
                                         "Move Thread to Worktree…",
                                         Box::new(crate::MoveThreadToWorktree),
@@ -6348,6 +6393,23 @@ impl AgentPanel {
                         .flex_none()
                         .gap_1()
                         .children(sandbox_status)
+                        .when(self.session_link(cx).is_some(), |this| {
+                            this.child(
+                                IconButton::new("copy-session-link", IconName::Link)
+                                    .icon_size(IconSize::Small)
+                                    .tooltip(|_, cx| {
+                                        Tooltip::for_action(
+                                            "Copy Session Link",
+                                            &crate::CopySessionLink,
+                                            cx,
+                                        )
+                                    })
+                                    .on_click(|_, window, cx| {
+                                        window
+                                            .dispatch_action(Box::new(crate::CopySessionLink), cx);
+                                    }),
+                            )
+                        })
                         .when(can_create_entries, |this| this.child(new_thread_menu))
                         .child(full_screen_button)
                         .child(self.render_panel_options_menu(window, cx)),

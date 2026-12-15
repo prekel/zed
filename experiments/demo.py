@@ -42,13 +42,17 @@ opened = main
 try:
     while True:
         zed_process = subprocess.Popen(
-            [binary, opened], cwd=opened, env=env, start_new_session=True
+            [binary, opened],
+            cwd=opened if isinstance(opened, Path) else main,
+            env=env,
+            start_new_session=True,
         )
         (base / "demo-pid").write_text(str(zed_process.pid))
         status = zed_process.wait()
         if not (base / "restart-demo").exists():
             raise SystemExit(status)
-        opened = root / ((base / "restart-demo").read_text().strip() or "main")
+        target = (base / "restart-demo").read_text().strip() or "main"
+        opened = target if target.startswith("zed://agent/session/") else root / target
         (base / "restart-demo").unlink()
 finally:
     subprocess.run(["opencode", "service", "stop"], env=env, cwd=main)

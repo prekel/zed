@@ -60,6 +60,9 @@ pub enum OpenRequestKind {
     AgentPanel {
         external_source_prompt: Option<ExternalSourcePrompt>,
     },
+    AgentSession {
+        session_id: String,
+    },
     InstallSkill {
         /// Full `SKILL.md` contents embedded in a `zed://skill` share link.
         content: String,
@@ -87,6 +90,7 @@ impl std::fmt::Debug for OpenRequestKind {
         match self {
             Self::CliConnection(_) => write!(f, "CliConnection(..)"),
             Self::FocusApp => write!(f, "FocusApp"),
+            Self::AgentSession { .. } => write!(f, "AgentSession"),
             Self::Extension { extension_id } => f
                 .debug_struct("Extension")
                 .field("extension_id", extension_id)
@@ -174,8 +178,6 @@ impl OpenRequest {
                 });
             } else if url.starts_with(agent_skills::SKILL_SHARE_LINK_PREFIX) {
                 this.parse_skill_install_url(&url)?
-            } else if let Some(agent_path) = url.strip_prefix("zed://agent") {
-                this.parse_agent_url(agent_path)
             } else if url == "zed://" || url == "zed://open" || url == "zed://open/" {
                 this.kind = Some(OpenRequestKind::FocusApp);
             } else if let Some(schema_path) = url.strip_prefix("zed://schemas/") {
@@ -196,6 +198,9 @@ impl OpenRequest {
                 this.parse_ssh_file_path(&url, cx)?
             } else if let Some(zed_link) = parse_zed_link(&url, cx) {
                 match zed_link {
+                    ZedLink::AgentSession { session_id } => {
+                        this.kind = Some(OpenRequestKind::AgentSession { session_id });
+                    }
                     ZedLink::Channel { channel_id } => {
                         this.join_channel = Some(channel_id);
                     }
@@ -206,6 +211,9 @@ impl OpenRequest {
                         this.open_channel_notes.push((channel_id, heading));
                     }
                 }
+            } else if let Some(agent_path) = url.strip_prefix("zed://agent") {
+                anyhow::ensure!(!agent_path.starts_with("/session"), "Invalid session link");
+                this.parse_agent_url(agent_path)
             } else {
                 log::error!("unhandled url: {}", url);
             }
@@ -1602,6 +1610,24 @@ mod tests {
             workspace::WorkspaceMatching::MatchExact
         );
         assert!(options.add_dirs_to_sidebar);
+    }
+
+    #[gpui::test]
+    fn test_agent_session_link(cx: &mut TestAppContext) {
+        let _app_state = init_test(cx);
+        cx.update(|cx| {
+            let parse = |url| OpenRequest::parse(RawOpenRequest {
+                urls: vec![url],
+                ..Default::default()
+            }, cx);
+            let link = client::agent_session_url("ses_Abc-01").expect("valid session ID");
+            let request = parse(link).expect("valid session link");
+            assert!(matches!(request.kind, Some(OpenRequestKind::AgentSession { session_id }) if session_id == "ses_Abc-01"));
+            for id in ["", "..", "ses_a/b", "ses_a?prompt=run", "ses_a#frag", "ses_%2f"] {
+                assert!(client::agent_session_url(id).is_none());
+                assert!(parse(format!("zed://agent/session/{id}")).is_err());
+            }
+        });
     }
 
     #[gpui::test]

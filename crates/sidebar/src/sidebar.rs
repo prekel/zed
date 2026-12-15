@@ -23,6 +23,7 @@ use agent_ui::{
     ThreadTitleRegenerationResult, channels_with_threads, import_threads_from_other_channels,
 };
 use agent_ui::{MessageEditorEvent, StateChange, thread_worktree_archive};
+use anyhow::Context as _;
 use chrono::{DateTime, Utc};
 use editor::Editor;
 use feature_flags::{
@@ -4214,6 +4215,77 @@ impl Sidebar {
             })
     }
 
+    pub fn open_session_link(
+        &mut self,
+        session_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let store = ThreadMetadataStore::global(cx);
+        let loaded = store.read(cx).reload_task();
+        let fs = <dyn fs::Fs>::global(cx);
+        let multi = self.multi_workspace.clone();
+        cx.spawn_in(window, async move |sidebar, cx| {
+            loaded.await;
+            let session_id = acp::SessionId::new(session_id);
+            let metadata = store
+                .read_with(cx, |store, _| store.entry_by_session(&session_id).cloned())
+                .context("Session not found in this profile. Import the OpenCode thread first.")?;
+            anyhow::ensure!(!metadata.archived, "Restore this thread from history first");
+            anyhow::ensure!(
+                metadata.session_link().is_some(),
+                "Expected a local OpenCode session"
+            );
+            let path = metadata
+                .folder_paths()
+                .paths()
+                .first()
+                .context("Missing session folder")?;
+            anyhow::ensure!(
+                fs.is_dir(path).await,
+                "Session folder no longer exists: {}",
+                path.display()
+            );
+            let existing = sidebar.read_with(cx, |sidebar, cx| {
+                sidebar.find_open_workspace_for_thread(&metadata, cx)
+            })?;
+            let workspace = if let Some((_, workspace)) = existing {
+                workspace
+            } else {
+                multi
+                    .update_in(cx, |multi, window, cx| {
+                        multi.find_or_create_local_workspace(
+                            metadata.folder_paths().clone(),
+                            None,
+                            None,
+                            OpenMode::Activate,
+                            None,
+                            window,
+                            cx,
+                        )
+                    })?
+                    .await?
+            };
+            sidebar.update_in(cx, |sidebar, window, cx| {
+                anyhow::ensure!(
+                    store
+                        .read(cx)
+                        .entry_by_session(&session_id)
+                        .is_some_and(|current| {
+                            current.thread_id == metadata.thread_id
+                                && current.session_link().is_some()
+                                && current.folder_paths() == metadata.folder_paths()
+                        })
+                        && workspace_path_list(&workspace, cx) == *metadata.folder_paths(),
+                    "Session location changed. Open the link again."
+                );
+                sidebar.activate_thread(metadata, &workspace, true, window, cx);
+                anyhow::Ok(())
+            })?
+        })
+        .detach_and_prompt_err("Open session", window, cx, |_, _, _| None);
+    }
+
     fn move_thread_to_worktree(
         &mut self,
         id: ThreadId,
@@ -6849,12 +6921,14 @@ impl Sidebar {
 
         let is_zed_thread = thread.metadata.agent_id.as_ref() == ZED_AGENT_ID.as_ref();
         let can_open_as_markdown = thread.is_live || is_zed_thread;
+        let is_opencode = thread
+            .metadata
+            .agent_id
+            .as_ref()
+            .eq_ignore_ascii_case("opencode");
+        let session_link = thread.metadata.session_link();
         let can_move_thread = !can_request_stop
-            && thread
-                .metadata
-                .agent_id
-                .as_ref()
-                .eq_ignore_ascii_case("opencode")
+            && is_opencode
             && thread.metadata.remote_connection.is_none()
             && thread.metadata.folder_paths().paths().len() == 1;
         let folder_paths = thread.metadata.folder_paths().clone();
@@ -6867,6 +6941,7 @@ impl Sidebar {
                 let rename_title = title;
                 move |_window, cx| {
                     let session_id = session_id.clone();
+                    let session_link = session_link.clone();
                     let sidebar = sidebar.clone();
                     let active_workspace = active_workspace.clone();
                     let thread_workspace = thread_workspace.clone();
@@ -6927,6 +7002,22 @@ impl Sidebar {
                                         .log_err();
                                 },
                             );
+                        }
+
+                        if is_opencode {
+                            let id = session_id.0.clone();
+                            menu = menu.entry("Copy Session ID", None, move |_, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    id.to_string(),
+                                ));
+                            });
+                        }
+                        if let Some(link) = session_link {
+                            menu = menu.entry("Copy Session Link", None, move |_, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    link.clone(),
+                                ));
+                            });
                         }
 
                         if can_open_as_markdown {

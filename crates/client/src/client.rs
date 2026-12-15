@@ -1916,12 +1916,29 @@ impl ProtoClient for Client {
 
 /// prefix for the zed:// url scheme
 pub const ZED_URL_SCHEME: &str = "zed";
+pub const AGENT_SESSION_URL_PREFIX: &str = "zed://agent/session/";
+
+pub fn agent_session_url(session_id: &str) -> Option<String> {
+    valid_session_id(session_id).then(|| format!("{AGENT_SESSION_URL_PREFIX}{session_id}"))
+}
+
+fn valid_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
 
 /// A parsed Zed link that can be handled internally by the application.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ZedLink {
+    AgentSession {
+        session_id: String,
+    },
     /// Join a channel: `zed.dev/channel/channel-name-123` or `zed://channel/channel-name-123`
-    Channel { channel_id: u64 },
+    Channel {
+        channel_id: u64,
+    },
     /// Open channel notes: `zed.dev/channel/channel-name-123/notes` or with heading `notes#heading`
     ChannelNotes {
         channel_id: u64,
@@ -1935,6 +1952,12 @@ pub enum ZedLink {
 /// that should be handled internally by the application.
 /// Returns [`None`] for links that should be opened in the browser.
 pub fn parse_zed_link(link: &str, cx: &App) -> Option<ZedLink> {
+    if let Some(id) = link.strip_prefix(AGENT_SESSION_URL_PREFIX) {
+        return valid_session_id(id).then(|| ZedLink::AgentSession {
+            session_id: id.to_owned(),
+        });
+    }
+
     let server_url = &ClientSettings::get_global(cx).server_url;
     let path = link
         .strip_prefix(server_url)
