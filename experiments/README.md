@@ -9,6 +9,8 @@ Follow the [Linux development guide](https://zed.dev/docs/development/linux) to 
 python3 experiments/demo.py
 ```
 
+Both launchers use `target/debug/zed` by default. To keep this build available after `cargo clean`, run `ln target/debug/zed experiments/zed-v1.32.0` before cleaning. The launcher uses this saved executable only when the default binary is missing. To select a specific build, set `TEST_ZED` to its absolute path.
+
 The demo uses three temporary Git worktrees, a separate OpenCode database, an isolated Zed profile and a deterministic local model. The real OpenCode executable handles ACP, session management and file tools.
 
 1. Press Ctrl+Alt+O and send `FIRST-TURN`. Wait for `MOCK-RESPONSE`.
@@ -29,6 +31,9 @@ python3 experiments/acp_history_probe.py
 bash experiments/virtual-display.sh python3 -u experiments/gui_regression.py
 bash experiments/virtual-display.sh python3 -u experiments/sidebar_smoke.py
 bash experiments/virtual-display.sh python3 -u experiments/direct_smoke.py
+bash experiments/virtual-display.sh python3 -u experiments/direct_smoke.py --import-thread
 ```
+
+The import test closes the original Zed profile and restores the session in a fresh profile through **Import Threads**. It finds the destination by a branch name that differs from the folder name. It verifies the original OpenCode ID, the new profile’s thread ID across the move, the two prompts, and the destination file.
 
 Run the GUI scripts one at a time with the demo closed. They use Xvfb, xauth, xdotool, xwininfo, xwd, Python Pillow and 100% scaling. The SDK check uses a local Bun install for Linux x64. Run `python3 experiments/sdk_setup.py` once with network access, then `python3 experiments/sdk_probe.py`.

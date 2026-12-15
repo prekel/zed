@@ -1,5 +1,4 @@
 from pathlib import Path
-import os
 import subprocess
 import json
 
@@ -7,8 +6,8 @@ from fixture import root, main, llm, env
 
 base = Path(__file__).resolve().parent
 
-zed = root / "XDG_CONFIG_HOME/zed"
-zed.mkdir()
+zed = root / "XDG_DATA_HOME/zed/config"
+zed.mkdir(parents=True)
 server = {"type": "custom", "command": str(base / "probe_opencode.py"), "args": ["acp"]}
 (zed / "settings.json").write_text(
     json.dumps(
@@ -35,17 +34,10 @@ server = {"type": "custom", "command": str(base / "probe_opencode.py"), "args": 
         ]
     )
 )
-env.update(
-    LD_LIBRARY_PATH=str(base / "sysroot/usr/lib/x86_64-linux-gnu"),
-    WAYLAND_DISPLAY="",
-    ZED_ALLOW_EMULATED_GPU="1",
-    ZED_RELEASE_CHANNEL="dev",
-    OPENCODE_TEST_HOME=str(root),
-    OPENCODE_DISABLE_MODELS_FETCH="true",
-)
+env["ZED_MOVE_DATA_DIR"] = str(zed.parent)
 print(root, flush=True)
 (base / "demo-root").write_text(str(root))
-binary = Path(os.environ.get("TEST_ZED", base.parent / "target/debug/zed"))
+binary = base / "run-zed-local.sh"
 opened = main
 try:
     while True:
@@ -55,7 +47,7 @@ try:
         (base / "demo-pid").write_text(str(zed_process.pid))
         status = zed_process.wait()
         if not (base / "restart-demo").exists():
-            break
+            raise SystemExit(status)
         opened = root / ((base / "restart-demo").read_text().strip() or "main")
         (base / "restart-demo").unlink()
 finally:

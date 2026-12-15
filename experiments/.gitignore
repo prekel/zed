@@ -1,6 +1,7 @@
 /sysroot/
 /sdk/
 /zed-move-profile/
+/zed-v1.32.0
 /__pycache__/
 /*.log
 /*.png
