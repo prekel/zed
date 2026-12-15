@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -18,13 +19,18 @@ def check_rows(destination):
     print("verified", destination, ui.rows())
 
 
-def right_click(y, offset=40):
+def right_click(y, offset=40, preview=None):
     assert run("getwindowpid", ui.window) == ui.pid
     assert run("getwindowfocus") == ui.window
     run("mousemove", "--window", ui.window, "75", str(y), "click", "3")
     time.sleep(0.5)
     snap(ui.window, "sidebar-menu-" + str(y))
-    ui.send((157, y + offset))
+    if preview:
+        run("mousemove", "--window", ui.window, "157", str(y + offset))
+        time.sleep(0.7)
+        snap(ui.window, preview)
+    else:
+        ui.send((157, y + offset))
 
 
 def clipboard():
@@ -43,25 +49,25 @@ def generated_title():
 
 
 def check_title():
-    requests = ui.root / "title-requests.jsonl"
-    right_click(116, 109)
+    ui.send("ctrl+alt+j")
     time.sleep(1)
-    snap(ui.window, "title-preview")
+    requests = ui.root / "title-requests.jsonl"
+    right_click(116, 109, "title-preview")
     ui.send("Escape")
     assert not requests.exists()
     right_click(116, 109)
-    time.sleep(1)
-    ui.send("Return")
     ui.wait_for(lambda: generated_title() == "First title")
     ui.send((390, 604), "+/compact")
     time.sleep(1)
     ui.send("Escape", "Return")
     ui.wait_for(lambda: "## Objective" in (ui.root / "messages.jsonl").read_text())
     time.sleep(2)
-    right_click(116, 109)
+    right_click(116, 109, "title-summary")
+    ui.send("Escape")
+    run("mousemove", "--window", ui.window, "552", "50")
     time.sleep(1)
-    snap(ui.window, "title-summary")
-    ui.send("Return")
+    snap(ui.window, "title-button")
+    ui.send((552, 50))
     ui.wait_for(lambda: generated_title() == "Worktree title")
     sent = [json.loads(line) for line in requests.read_text().splitlines()]
     assert len(sent) == 2
@@ -71,13 +77,19 @@ def check_title():
         assert user["content"] == expected, user
         assert not data.get("tools")
         assert "PRIVATE-FILES" not in str(data) and session not in str(data)
+    time.sleep(0.5)
+    snap(ui.window, "title-result")
+    ui.send("ctrl+alt+j")
     print("Title generation verified")
 
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--session-link", action="store_true")
 parser.add_argument("--title", action="store_true")
+parser.add_argument("--single-worktree", action="store_true")
 args = parser.parse_args()
+if args.single_worktree:
+    os.environ["ZED_TEST_SINGLE_WORKTREE"] = "1"
 (base / "demo-pid").unlink(missing_ok=True)
 (base / "restart-demo").unlink(missing_ok=True)
 child = subprocess.Popen([sys.executable, "-u", base / "demo.py"])
@@ -94,6 +106,18 @@ try:
     time.sleep(2)
     ((thread, session, _),) = ui.rows()
     link = f"zed://agent/session/{session}"
+    if args.single_worktree:
+        ui.send("ctrl+alt+j", "ctrl+alt+m")
+        time.sleep(0.5)
+        snap(ui.window, "title-only-worktree")
+        ui.send((552, 50))
+        ui.wait_for(lambda: generated_title() == "First title")
+        assert not any(
+            m[:2] == ["api", "session.move"] for m in ui.trace() if isinstance(m, list)
+        )
+        assert ui.rows() == [(thread, session, str(ui.root / "main"))]
+        print("PASS single worktree")
+        sys.exit(0)
     if args.title:
         check_title()
     if args.session_link:

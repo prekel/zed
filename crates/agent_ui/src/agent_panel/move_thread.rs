@@ -204,7 +204,16 @@ impl Session {
         })?;
         let worktrees = repository.update(cx, |repo, _| repo.worktrees()).await??;
         let targets = Destination::choices(&worktrees, &self.source);
-        ensure!(!targets.is_empty(), "Create another Git worktree first");
+        if targets.is_empty() {
+            panel.update(cx, |panel, cx| {
+                AgentPanel::show_deferred_toast(
+                    &panel.workspace,
+                    "No other worktrees in this repository",
+                    cx,
+                );
+            })?;
+            return Ok(None);
+        }
         let (choice, receiver) = async_channel::bounded(1);
         let picker_id = panel.update_in(cx, |panel, window, cx| {
             ensure!(panel.movable_thread(cx)?.0 == id, "Active thread changed");

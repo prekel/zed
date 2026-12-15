@@ -6947,7 +6947,7 @@ impl Sidebar {
                     let markdown_title = markdown_title.clone();
                     let rename_title = rename_title.clone();
                     let folder_paths = folder_paths.clone();
-                    ContextMenu::build(_window, cx, move |mut menu, _window, _cx| {
+                    ContextMenu::build(_window, cx, move |mut menu, _window, cx| {
                         menu = menu.entry("Rename Title", None, {
                             let sidebar = sidebar.clone();
                             let rename_title = rename_title.clone();
@@ -7024,21 +7024,35 @@ impl Sidebar {
                             });
                             if !title_generating {
                                 let sidebar = sidebar.clone();
-                                menu = menu.entry(
-                                    "Generate Title from Summary…",
-                                    None,
-                                    move |window, cx| {
-                                        sidebar
-                                            .update(cx, |sidebar, cx| {
-                                                sidebar.with_open_opencode_thread(
-                                                    thread_id,
-                                                    AgentPanel::generate_opencode_title,
-                                                    window,
-                                                    cx,
-                                                );
-                                            })
-                                            .log_err();
-                                    },
+                                let view = thread_workspace
+                                    .as_ref()
+                                    .and_then(|workspace| {
+                                        workspace.read(cx).panel::<AgentPanel>(cx)
+                                    })
+                                    .and_then(|panel| {
+                                        panel
+                                            .read(cx)
+                                            .conversation_view_for_id(&thread_id, cx)
+                                            .cloned()
+                                    });
+                                let side = match AgentSettings::get_global(cx).sidebar_side() {
+                                    SidebarSide::Left => ui::DocumentationSide::Right,
+                                    SidebarSide::Right => ui::DocumentationSide::Left,
+                                };
+                                menu = menu.item(
+                                    agent_ui::ConversationView::opencode_title_entry(view, side)
+                                        .handler(move |window, cx| {
+                                            sidebar
+                                                .update(cx, |sidebar, cx| {
+                                                    sidebar.with_open_opencode_thread(
+                                                        thread_id,
+                                                        AgentPanel::generate_opencode_title,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })
+                                                .log_err();
+                                        }),
                                 );
                             }
                         }

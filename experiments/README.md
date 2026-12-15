@@ -33,9 +33,9 @@ Only idle conversations can be moved. Zed verifies the destination of `opencode 
 
 ## Generate OpenCode titles
 
-Right-click a saved local OpenCode session in the sidebar and choose **Generate Title from Summary…**. You can also use the open thread menu. Zed opens the selected session if needed. Review the provider, model and excerpt before choosing **Generate**. **Cancel** leaves the title unchanged and sends no title request.
+Right-click a saved local OpenCode session in the sidebar and choose **Generate Title** or click the sparkle button next to the session link in the header. Hover to see the model and, for loaded sessions, the excerpt. Clicking sends the request immediately. Zed opens the selected session if needed. Hovering alone sends nothing.
 
-Zed reads the latest completed ACP compaction and prefers its Objective or Goal section. It uses a plain summary when those headings are absent, or the first user text when no usable summary exists. The excerpt is limited to 500 characters. It may contain sensitive text. The request contains only title instructions and the displayed excerpt. Zed never runs `/compact` for this action. Existing summaries can be stale and may use a different language from the original question.
+Zed reads the latest completed ACP compaction and prefers its Objective or Goal section. It uses a plain summary when those headings are absent, or the first user text when no usable summary exists. The excerpt is limited to 500 characters. It may contain sensitive text. The request contains only title instructions and the selected excerpt. Zed never runs `/compact` for this action. Existing summaries can be stale and may use a different language from the original question.
 
 Set `agent.thread_summary_model` to choose a model. If only `agent.commit_message_model` is set, Zed uses it. Otherwise Zed uses its normal title model selection. If an explicitly selected summary or commit model is unavailable, the action stops before sending any text. The result uses the same persistence path as manual rename in Zed. The session ID stays unchanged.
 
@@ -47,6 +47,7 @@ In the isolated demo, the title provider runs on localhost. Try generating a tit
 bash experiments/zed-env.sh cargo test -p agent_ui move_thread
 bash experiments/zed-env.sh cargo test -p agent_ui opencode_title
 bash experiments/virtual-display.sh python3 -u experiments/sidebar_smoke.py --title
+bash experiments/virtual-display.sh python3 -u experiments/sidebar_smoke.py --single-worktree
 python3 experiments/acp_history_probe.py
 bash experiments/virtual-display.sh python3 -u experiments/gui_regression.py
 bash experiments/virtual-display.sh python3 -u experiments/sidebar_smoke.py
