@@ -118,6 +118,19 @@ class LLM(BaseHTTPRequestHandler):
             ]
         else:
             message = "MOCK-RESPONSE"
+            if data.get("model") == "title-test":
+                with (root / "title-requests.jsonl").open("a") as log:
+                    print(json.dumps(data), file=log)
+                message = (
+                    "Worktree title" if "Review worktrees" in latest else "First title"
+                )
+            elif "## Objective" in str(msgs):
+                message = (
+                    "## Objective\n- Review worktrees\n\n## Requirements\n- PRIVATE-FILES\n"
+                    "## Decisions\n- (none)\n## Work State\n### Completed\n- (none)\n"
+                    "### Active\n- (none)\n### Blocked\n- (none)\n## Next Move\n1. (none)\n"
+                    "## Relevant Files\n- (none)\n## Important Context\n- (none)"
+                )
             if "UNRELATED" in latest and (root / "session-link").exists():
                 message = f"[Open session]({(root / 'session-link').read_text()})"
             chunks = [

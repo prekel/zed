@@ -1,6 +1,8 @@
 """Right-click an inactive OpenCode session in the real Threads Sidebar."""
 
 import argparse
+import json
+import sqlite3
 import subprocess
 import sys
 import time
@@ -31,8 +33,50 @@ def clipboard():
     )
 
 
+def generated_title():
+    with sqlite3.connect(
+        f"file:{ui.root}/XDG_DATA_HOME/zed/db/0-dev/db.sqlite?mode=ro", uri=True
+    ) as db:
+        return db.execute(
+            "SELECT title_override FROM sidebar_threads WHERE session_id=?", (session,)
+        ).fetchone()[0]
+
+
+def check_title():
+    requests = ui.root / "title-requests.jsonl"
+    right_click(116, 109)
+    time.sleep(1)
+    snap(ui.window, "title-preview")
+    ui.send("Escape")
+    assert not requests.exists()
+    right_click(116, 109)
+    time.sleep(1)
+    ui.send("Return")
+    ui.wait_for(lambda: generated_title() == "First title")
+    ui.send((390, 604), "+/compact")
+    time.sleep(1)
+    ui.send("Escape", "Return")
+    ui.wait_for(lambda: "## Objective" in (ui.root / "messages.jsonl").read_text())
+    time.sleep(2)
+    right_click(116, 109)
+    time.sleep(1)
+    snap(ui.window, "title-summary")
+    ui.send("Return")
+    ui.wait_for(lambda: generated_title() == "Worktree title")
+    sent = [json.loads(line) for line in requests.read_text().splitlines()]
+    assert len(sent) == 2
+    for data, expected in zip(sent, ["FIRST-TURN", "Review worktrees"]):
+        system, user = data["messages"]
+        assert system["role"] == "system" and user["role"] == "user"
+        assert user["content"] == expected, user
+        assert not data.get("tools")
+        assert "PRIVATE-FILES" not in str(data) and session not in str(data)
+    print("Title generation verified")
+
+
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--session-link", action="store_true")
+parser.add_argument("--title", action="store_true")
 args = parser.parse_args()
 (base / "demo-pid").unlink(missing_ok=True)
 (base / "restart-demo").unlink(missing_ok=True)
@@ -50,6 +94,8 @@ try:
     time.sleep(2)
     ((thread, session, _),) = ui.rows()
     link = f"zed://agent/session/{session}"
+    if args.title:
+        check_title()
     if args.session_link:
         (ui.root / "session-link").write_text(link)
     ui.send("ctrl+alt+j", "ctrl+alt+o")
@@ -139,6 +185,8 @@ try:
         time.sleep(2)
         check_rows("main")
         snap(ui.window, "session-link-startup")
+    if args.title:
+        assert generated_title() == "Worktree title"
     print("PASS")
 finally:
     if child.poll() is None and hasattr(ui, "window"):

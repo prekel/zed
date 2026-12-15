@@ -4215,6 +4215,26 @@ impl AgentPanel {
         })
     }
 
+    pub fn generate_opencode_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self
+            .active_conversation_view()
+            .and_then(|view| view.read(cx).root_thread_view())
+        {
+            view.update(cx, |view, cx| view.generate_opencode_title(window, cx));
+        } else if let Some(workspace) = self.workspace.upgrade() {
+            workspace.update(cx, |workspace, cx| {
+                workspace.show_toast(
+                    workspace::Toast::new(
+                        workspace::notifications::NotificationId::unique::<ThreadView>(),
+                        "Could not load the OpenCode thread",
+                    )
+                    .autohide(),
+                    cx,
+                )
+            });
+        }
+    }
+
     pub fn regenerate_thread_title(
         &mut self,
         thread_id: ThreadId,
@@ -5551,9 +5571,9 @@ impl AgentPanel {
             VisibleSurface::AgentThread(conversation_view) => {
                 let server_view_ref = conversation_view.read(cx);
                 let native_thread = server_view_ref.as_native_thread(cx);
-                let is_generating_title = native_thread
-                    .as_ref()
-                    .is_some_and(|thread| thread.read(cx).is_generating_title());
+                let is_generating_title = server_view_ref
+                    .root_thread_view()
+                    .is_some_and(|view| view.read(cx).is_generating_title(cx));
                 let title_generation_error = native_thread
                     .as_ref()
                     .and_then(|thread| thread.read(cx).title_generation_error());
@@ -5875,6 +5895,21 @@ impl AgentPanel {
                                 if move_thread::is_opencode(conversation_view.read(cx), cx) {
                                     if let Some(thread) = conversation_view.read(cx).root_thread(cx)
                                     {
+                                        if can_copy_session_link
+                                            && let Some(view) =
+                                                conversation_view.read(cx).root_thread_view()
+                                            && !view.read(cx).is_generating_title(cx)
+                                        {
+                                            menu = menu.entry(
+                                                "Generate Title from Summary…",
+                                                None,
+                                                move |window, cx| {
+                                                    view.update(cx, |view, cx| {
+                                                        view.generate_opencode_title(window, cx)
+                                                    });
+                                                },
+                                            );
+                                        }
                                         let id = thread.read(cx).session_id().0.to_string();
                                         menu = menu.entry("Copy Session ID", None, move |_, cx| {
                                             cx.write_to_clipboard(ClipboardItem::new_string(

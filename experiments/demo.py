@@ -8,11 +8,28 @@ base = Path(__file__).resolve().parent
 
 zed = root / "XDG_DATA_HOME/zed/config"
 zed.mkdir(parents=True)
+env["LOCAL_TITLE_API_KEY"] = "mock-key"
 server = {"type": "custom", "command": str(base / "probe_opencode.py"), "args": ["acp"]}
 (zed / "settings.json").write_text(
     json.dumps(
         {
             "agent_servers": {"OpenCode": server},
+            "agent": {
+                "commit_message_model": {
+                    "provider": "local-title",
+                    "model": "title-test",
+                }
+            },
+            "language_models": {
+                "openai_compatible": {
+                    "local-title": {
+                        "api_url": f"http://127.0.0.1:{llm.server_port}/v1",
+                        "available_models": [
+                            {"name": "title-test", "max_tokens": 8192}
+                        ],
+                    }
+                }
+            },
             "session": {"trust_all_worktrees": True},
             "telemetry": {"metrics": False, "diagnostics": False},
         }
