@@ -4221,17 +4221,8 @@ impl AgentPanel {
             .and_then(|view| view.read(cx).root_thread_view())
         {
             view.update(cx, |view, cx| view.generate_opencode_title(window, cx));
-        } else if let Some(workspace) = self.workspace.upgrade() {
-            workspace.update(cx, |workspace, cx| {
-                workspace.show_toast(
-                    workspace::Toast::new(
-                        workspace::notifications::NotificationId::unique::<ThreadView>(),
-                        "Could not load the OpenCode thread",
-                    )
-                    .autohide(),
-                    cx,
-                )
-            });
+        } else {
+            Self::show_deferred_toast(&self.workspace, "Could not load the OpenCode thread", cx);
         }
     }
 
@@ -5890,14 +5881,16 @@ impl AgentPanel {
                                                 conversation_view.read(cx).root_thread_view()
                                             && !view.read(cx).is_generating_title(cx)
                                         {
-                                            menu = menu.entry(
-                                                "Generate Title from Summary…",
-                                                None,
-                                                move |window, cx| {
+                                            menu = menu.item(
+                                                ConversationView::opencode_title_entry(
+                                                    Some(conversation_view.clone()),
+                                                    crate::ui::documentation_aside_side(cx),
+                                                )
+                                                .handler(move |window, cx| {
                                                     view.update(cx, |view, cx| {
                                                         view.generate_opencode_title(window, cx)
                                                     });
-                                                },
+                                                }),
                                             );
                                         }
                                         let id = thread.read(cx).session_id().0.to_string();
@@ -6419,7 +6412,30 @@ impl AgentPanel {
                         .gap_1()
                         .children(sandbox_status)
                         .when(self.session_link(cx).is_some(), |this| {
+                            let conversation = self.visible_conversation_view().cloned();
+                            let generating = conversation
+                                .as_ref()
+                                .and_then(|view| view.read(cx).root_thread_view())
+                                .is_some_and(|view| view.read(cx).is_generating_title(cx));
                             this.child(
+                                IconButton::new("generate-opencode-title", IconName::ZedAssistant)
+                                    .disabled(generating)
+                                    .tooltip(move |_, cx| {
+                                        Tooltip::with_meta(
+                                            "Generate Title",
+                                            None,
+                                            ConversationView::opencode_title_hint(
+                                                conversation.as_ref(),
+                                                cx,
+                                            ),
+                                            cx,
+                                        )
+                                    })
+                                    .on_click(cx.listener(|panel, _, window, cx| {
+                                        panel.generate_opencode_title(window, cx);
+                                    })),
+                            )
+                            .child(
                                 IconButton::new("copy-session-link", IconName::Link)
                                     .icon_size(IconSize::Small)
                                     .tooltip(|_, cx| {

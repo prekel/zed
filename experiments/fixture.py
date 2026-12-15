@@ -30,10 +30,11 @@ git("config", "user.email", "acp@example.invalid")
 (main / "marker.txt").write_text("MAIN-CONTENT\n")
 git("add", "marker.txt")
 git("commit", "-m", "initial")
-git("worktree", "add", "-b", "other", str(other))
-(other / "marker.txt").write_text("OTHER-CONTENT\n")
-git("worktree", "add", "-b", "third", str(third))
-(third / "marker.txt").write_text("THIRD-CONTENT\n")
+if os.environ.get("ZED_TEST_SINGLE_WORKTREE") != "1":
+    git("worktree", "add", "-b", "other", str(other))
+    (other / "marker.txt").write_text("OTHER-CONTENT\n")
+    git("worktree", "add", "-b", "third", str(third))
+    (third / "marker.txt").write_text("THIRD-CONTENT\n")
 requests = []
 
 

@@ -2,7 +2,7 @@ use super::*;
 use acp_thread::ContextCompactionStatus;
 use anyhow::ensure;
 use language_model::{CompletionIntent, LanguageModelRequest, LanguageModelRequestMessage, Role};
-use workspace::notifications::DetachAndPromptErr as _;
+use workspace::notifications::NotifyTaskExt as _;
 
 const MAX_EXCERPT_CHARS: usize = 500;
 
@@ -84,6 +84,62 @@ fn title_request(text: String, temperature: Option<f32>) -> LanguageModelRequest
     }
 }
 
+fn title_model(cx: &App) -> Result<LanguageModel> {
+    let settings = AgentSettings::get_global(cx);
+    ensure!(settings.enabled(cx), "AI is disabled in Zed settings");
+    let registry = LanguageModelRegistry::read_global(cx);
+    let model =
+        if settings.thread_summary_model.is_none() && settings.commit_message_model.is_some() {
+            registry.commit_message_model(cx)
+        } else {
+            registry.thread_summary_model(cx)
+        }
+        .context("Configure a thread summary model in Zed settings")?;
+    if let Some(selected) = settings
+        .thread_summary_model
+        .as_ref()
+        .or(settings.commit_message_model.as_ref())
+    {
+        ensure!(
+            selected.provider.0 == model.provider_id().0 && selected.model == model.id().0,
+            "The configured title model is unavailable. Check your model settings."
+        );
+    }
+    Ok(model)
+}
+
+impl ConversationView {
+    pub(crate) fn opencode_title_hint(view: Option<&Entity<Self>>, cx: &App) -> String {
+        let model = match title_model(cx) {
+            Ok(model) => format!("{} · {}", model.provider_name().0, model.name().0),
+            Err(error) => return error.to_string(),
+        };
+        let source = view
+            .and_then(|view| view.read(cx).root_thread(cx))
+            .and_then(|thread| title_source(thread.read(cx).entries()));
+        if let Some((source, text)) = source {
+            format!("{model}\nFrom the {source}\n\n{text}")
+        } else {
+            format!(
+                "{model}\nSends up to {MAX_EXCERPT_CHARS} characters from the latest summary or first user prompt."
+            )
+        }
+    }
+
+    pub fn opencode_title_entry(
+        view: Option<Entity<Self>>,
+        side: ui::DocumentationSide,
+    ) -> ContextMenuEntry {
+        ContextMenuEntry::new("Generate Title")
+            .icon(IconName::ZedAssistant)
+            .documentation_aside(side, move |cx| {
+                Label::new(Self::opencode_title_hint(view.as_ref(), cx))
+                    .size(LabelSize::Small)
+                    .into_any_element()
+            })
+    }
+}
+
 impl ThreadView {
     pub fn is_generating_title(&self, cx: &App) -> bool {
         self.generating_opencode_title
@@ -111,53 +167,18 @@ impl ThreadView {
                 "Select a local OpenCode session"
             );
             let previous_title = metadata.title();
-            let (source, text) = title_source(self.thread.read(cx).entries())
+            let (_, text) = title_source(self.thread.read(cx).entries())
                 .context("No summary or user prompt available for this thread")?;
-            let settings = AgentSettings::get_global(cx);
-            ensure!(settings.enabled(cx), "AI is disabled in Zed settings");
-            let registry = LanguageModelRegistry::read_global(cx);
-            let model = if settings.thread_summary_model.is_none()
-                && settings.commit_message_model.is_some()
-            {
-                registry.commit_message_model(cx)
-            } else {
-                registry.thread_summary_model(cx)
-            }
-            .context("Configure a thread summary model in Zed settings")?;
-            if let Some(selected) = settings
-                .thread_summary_model
-                .as_ref()
-                .or(settings.commit_message_model.as_ref())
-            {
-                ensure!(
-                    selected.provider.0 == model.provider_id().0 && selected.model == model.id().0,
-                    "The configured title model is unavailable. Check your model settings."
-                );
-            }
+            let model = title_model(cx)?;
             let temperature = AgentSettings::temperature_for_model(&model, cx);
-            let confirm = window.prompt(
-                gpui::PromptLevel::Info,
-                &format!("Generate a title with {} · {}?", model.provider_name().0, model.name().0),
-                Some(&format!("Zed will send this excerpt from the {source} and replace the current title.\n\n{text}")),
-                &["Generate", "Cancel"],
-                cx,
-            );
-            anyhow::Ok((
-                previous_title,
-                model,
-                title_request(text, temperature),
-                confirm,
-            ))
+            anyhow::Ok((previous_title, model, title_request(text, temperature)))
         })();
 
         self.generating_opencode_title = true;
         cx.notify();
         cx.spawn_in(window, async move |view, cx| {
             let result = async {
-                let (previous_title, model, request, confirm) = initial?;
-                if confirm.await? != 0 {
-                    return anyhow::Ok(None);
-                }
+                let (previous_title, model, request) = initial?;
                 if let Some(authenticate) = cx.update(|_, cx| {
                     let provider =
                         LanguageModelRegistry::read_global(cx).provider_for_model(&model)?;
@@ -173,30 +194,29 @@ impl ThreadView {
                         && !title.chars().any(char::is_control),
                     "The model returned an invalid title"
                 );
-                Ok(Some((previous_title, SharedString::from(title.to_owned()))))
+                anyhow::Ok((previous_title, SharedString::from(title.to_owned())))
             }
             .await;
             view.update_in(cx, |view, window, cx| {
                 view.generating_opencode_title = false;
                 cx.notify();
-                if let Some((previous_title, title)) = result? {
-                    let metadata = store
-                        .read(cx)
-                        .entry(id)
-                        .context("Thread no longer available")?;
-                    ensure!(
-                        metadata.session_id.as_ref() == Some(&session_id)
-                            && metadata.session_link().is_some()
-                            && metadata.title() == previous_title
-                            && view.session_id == session_id,
-                        "The session or title changed during generation"
-                    );
-                    view.rename(title, window, cx);
-                }
+                let (previous_title, title) = result?;
+                let metadata = store
+                    .read(cx)
+                    .entry(id)
+                    .context("Thread no longer available")?;
+                ensure!(
+                    metadata.session_id.as_ref() == Some(&session_id)
+                        && metadata.session_link().is_some()
+                        && metadata.title() == previous_title
+                        && view.session_id == session_id,
+                    "The session or title changed during generation"
+                );
+                view.rename(title, window, cx);
                 anyhow::Ok(())
             })?
         })
-        .detach_and_prompt_err("Generate OpenCode title", window, cx, |_, _, _| None);
+        .detach_and_notify_err(self.workspace.clone(), window, cx);
     }
 }
 
