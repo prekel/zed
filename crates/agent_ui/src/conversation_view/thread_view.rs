@@ -61,6 +61,8 @@ use super::subagent_card::{
 };
 use super::*;
 
+mod opencode_title;
+
 /// How a parent's view names a subagent. An ACP parent's own title for the subagent
 /// describes it in that view, so it wins over the subagent's title for itself.
 pub(super) fn subagent_label(thread: &AcpThread) -> SharedString {
@@ -745,6 +747,7 @@ pub struct ThreadView {
     pub workspace: WeakEntity<Workspace>,
     pub entry_view_state: Entity<EntryViewState>,
     pub title_editor: Entity<Editor>,
+    generating_opencode_title: bool,
     title_editor_sync_version: Option<(gpui::EntityId, clock::Global)>,
     pub config_options_view: Option<Entity<ConfigOptionsView>>,
     pub mode_selector: Option<Entity<ModeSelector>>,
@@ -1296,6 +1299,7 @@ impl ThreadView {
             entry_view_state,
             title_editor,
             title_editor_sync_version,
+            generating_opencode_title: false,
             config_options_view,
             mode_selector,
             model_selector,

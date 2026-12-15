@@ -31,10 +31,22 @@ Links contain only the session ID. Zed looks up the current folder in the select
 
 Only idle conversations can be moved. Zed verifies the destination of `opencode api session.move` with `session.get`, saves the same thread ID, then calls ACP `session/load`. Files stay in place. Absolute paths in the conversation can still reach the original worktree. If loading fails after a move, use Retry in the destination. An interruption between the OpenCode and Zed writes can leave their locations out of sync. Verify the directory with `opencode api session.get --param sessionID=ID` before continuing.
 
+## Generate OpenCode titles
+
+Right-click a saved local OpenCode session in the sidebar and choose **Generate Title from Summary…**. You can also use the open thread menu. Zed opens the selected session if needed. Review the provider, model and excerpt before choosing **Generate**. **Cancel** leaves the title unchanged and sends no title request.
+
+Zed reads the latest completed ACP compaction and prefers its Objective or Goal section. It uses a plain summary when those headings are absent, or the first user text when no usable summary exists. The excerpt is limited to 500 characters. It may contain sensitive text. The request contains only title instructions and the displayed excerpt. Zed never runs `/compact` for this action. Existing summaries can be stale and may use a different language from the original question.
+
+Set `agent.thread_summary_model` to choose a model. If only `agent.commit_message_model` is set, Zed uses it. Otherwise Zed uses its normal title model selection. If an explicitly selected summary or commit model is unavailable, the action stops before sending any text. The result uses the same persistence path as manual rename in Zed. The session ID stays unchanged.
+
+In the isolated demo, the title provider runs on localhost. Try generating a title before and after sending `/compact`. The expected titles are **First title** and **Worktree title**. Only this test profile logs requests to `title-requests.jsonl`.
+
 ## Regression tests
 
 ```sh
 bash experiments/zed-env.sh cargo test -p agent_ui move_thread
+bash experiments/zed-env.sh cargo test -p agent_ui opencode_title
+bash experiments/virtual-display.sh python3 -u experiments/sidebar_smoke.py --title
 python3 experiments/acp_history_probe.py
 bash experiments/virtual-display.sh python3 -u experiments/gui_regression.py
 bash experiments/virtual-display.sh python3 -u experiments/sidebar_smoke.py

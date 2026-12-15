@@ -956,7 +956,7 @@ pub struct Sidebar {
     thread_switcher: Option<Entity<ThreadSwitcher>>,
     _thread_switcher_subscriptions: Vec<gpui::Subscription>,
     pending_thread_activation: Option<agent_ui::ThreadId>,
-    pending_worktree_move: Option<gpui::Subscription>,
+    pending_opencode_action: Option<gpui::Subscription>,
     /// Persists live thread statuses across rebuilds so that Running→Completed
     /// transitions can be detected even when the group is collapsed (and
     /// thread entries are not present in the list).
@@ -1113,7 +1113,7 @@ impl Sidebar {
             thread_switcher: None,
             _thread_switcher_subscriptions: Vec::new(),
             pending_thread_activation: None,
-            pending_worktree_move: None,
+            pending_opencode_action: None,
             live_thread_statuses: HashMap::new(),
             draft_kinds: HashMap::new(),
             view: SidebarView::default(),
@@ -4232,9 +4232,10 @@ impl Sidebar {
         .detach_and_prompt_err("Open session", window, cx, |_, _, _| None);
     }
 
-    fn move_thread_to_worktree(
+    fn with_open_opencode_thread(
         &mut self,
         id: ThreadId,
+        action: fn(&mut AgentPanel, &mut Window, &mut Context<AgentPanel>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -4245,7 +4246,7 @@ impl Sidebar {
         let Some(metadata) = store.read(cx).entry(id).cloned() else {
             return;
         };
-        self.pending_worktree_move = None;
+        self.pending_opencode_action = None;
         let open = multi.update(cx, |multi, cx| {
             multi.find_or_create_local_workspace(
                 metadata.folder_paths().clone(),
@@ -4279,31 +4280,29 @@ impl Sidebar {
                 if view.read(cx).is_loading() {
                     let panel = panel.downgrade();
                     let workspace = workspace.downgrade();
-                    sidebar.pending_worktree_move =
+                    sidebar.pending_opencode_action =
                         Some(
                             cx.observe_in(&view, window, move |sidebar, view, window, cx| {
                                 if view.read(cx).is_loading() {
                                     return;
                                 }
-                                sidebar.pending_worktree_move = None;
+                                sidebar.pending_opencode_action = None;
                                 if let Some(workspace) = workspace.upgrade()
                                     && sidebar.is_active_workspace(&workspace, cx)
                                     && let Some(panel) = panel.upgrade()
                                     && panel.read(cx).active_conversation_view() == Some(&view)
                                 {
-                                    panel.update(cx, |panel, cx| {
-                                        panel.move_thread_to_worktree(window, cx)
-                                    });
+                                    panel.update(cx, |panel, cx| action(panel, window, cx));
                                 }
                             }),
                         );
                 } else {
-                    panel.update(cx, |panel, cx| panel.move_thread_to_worktree(window, cx));
+                    panel.update(cx, |panel, cx| action(panel, window, cx));
                 }
                 anyhow::Ok(())
             })?
         })
-        .detach_and_prompt_err("OpenCode thread move", window, cx, |_, _, _| None);
+        .detach_and_prompt_err("Open OpenCode thread", window, cx, |_, _, _| None);
     }
 
     fn activate_thread_locally(
@@ -6943,7 +6942,12 @@ impl Sidebar {
                                 move |window, cx| {
                                     sidebar
                                         .update(cx, |sidebar, cx| {
-                                            sidebar.move_thread_to_worktree(thread_id, window, cx);
+                                            sidebar.with_open_opencode_thread(
+                                                thread_id,
+                                                AgentPanel::move_thread_to_worktree,
+                                                window,
+                                                cx,
+                                            );
                                         })
                                         .log_err();
                                 },
@@ -6964,8 +6968,26 @@ impl Sidebar {
                                     link.clone(),
                                 ));
                             });
+                            if !title_generating {
+                                let sidebar = sidebar.clone();
+                                menu = menu.entry(
+                                    "Generate Title from Summary…",
+                                    None,
+                                    move |window, cx| {
+                                        sidebar
+                                            .update(cx, |sidebar, cx| {
+                                                sidebar.with_open_opencode_thread(
+                                                    thread_id,
+                                                    AgentPanel::generate_opencode_title,
+                                                    window,
+                                                    cx,
+                                                );
+                                            })
+                                            .log_err();
+                                    },
+                                );
+                            }
                         }
-
                         if can_open_as_markdown {
                             menu = menu.entry("Open Thread as Markdown", None, {
                                 let session_id = session_id.clone();
@@ -8600,9 +8622,7 @@ fn all_thread_infos_for_workspace(
             let title = thread
                 .title()
                 .unwrap_or_else(|| DEFAULT_THREAD_TITLE.into());
-            let is_title_generating = thread_view_ref
-                .as_native_thread(cx)
-                .is_some_and(|native_thread| native_thread.read(cx).is_generating_title());
+            let is_title_generating = thread_view_ref.is_generating_title(cx);
             let session_id = thread.session_id().clone();
             let is_background = agent_panel.is_retained_thread(&conversation_thread_id);
 
