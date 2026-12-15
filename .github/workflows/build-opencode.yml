@@ -46,6 +46,21 @@ jobs:
         if: runner.os == 'Linux'
         run: ./script/linux
 
+      - name: Prepare Windows terminal files
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/microsoft/terminal/releases/download/v1.25.1912.0/Microsoft.Windows.Console.ConPTY.1.25.260710002-preview.nupkg'
+          Invoke-WebRequest -Uri $url -OutFile conpty.zip -MaximumRetryCount 3
+          if ((Get-FileHash conpty.zip -Algorithm SHA256).Hash -ne '05fe9b571ea4fb198f5012405cb39a132cf23eee50feaa496524c149b2502692') {
+            throw 'Unexpected ConPTY package checksum'
+          }
+          Expand-Archive -Path conpty.zip -DestinationPath conpty
+          New-Item -ItemType Directory -Path Zed/bin,Zed/x64,Zed/arm64 -Force
+          Copy-Item conpty/runtimes/win-x64/native/conpty.dll Zed/
+          Copy-Item conpty/build/native/runtimes/x64/OpenConsole.exe Zed/x64/
+          Copy-Item conpty/build/native/runtimes/arm64/OpenConsole.exe Zed/arm64/
+
       - name: Cache Cargo downloads
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -81,10 +96,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Path Zed/bin -Force
           Copy-Item target/release-fast/zed.exe Zed/Zed.exe
           Copy-Item target/release-fast/cli.exe Zed/bin/zed.exe
-          Copy-Item target/release-fast/conpty.dll,target/release-fast/OpenConsole.exe Zed/
           Copy-Item LICENSE-GPL,LICENSE-APACHE Zed/
           git rev-parse HEAD | Set-Content Zed/COMMIT
           Compress-Archive -Path Zed -DestinationPath zed-windows-x86_64.zip
