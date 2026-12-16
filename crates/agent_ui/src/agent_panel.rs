@@ -105,7 +105,7 @@ use workspace::{
     notifications::NotifyTaskExt as _,
 };
 
-mod move_thread;
+pub(crate) mod move_thread;
 
 struct AgentAccountLabels {
     status: watch::Receiver<Option<acp_v2::AuthStatusResponse>>,
@@ -5846,7 +5846,7 @@ impl AgentPanel {
                     Some(ContextMenu::build(window, cx, |mut menu, _window, cx| {
                         menu = menu.context(menu_action_context.clone());
 
-                        if has_thread_messages {
+                        if has_thread_messages || can_copy_session_link {
                             menu = menu.header("Current Thread");
 
                             if let Some(conversation_view) = conversation_view.as_ref() {
@@ -5884,8 +5884,7 @@ impl AgentPanel {
                                 }
 
                                 if move_thread::is_opencode(conversation_view.read(cx), cx) {
-                                    if let Some(thread) = conversation_view.read(cx).root_thread(cx)
-                                    {
+                                    if conversation_view.read(cx).root_thread_view().is_some() {
                                         if can_copy_session_link
                                             && let Some(view) =
                                                 conversation_view.read(cx).root_thread_view()
@@ -5910,7 +5909,11 @@ impl AgentPanel {
                                                 cx,
                                             ));
                                         }
-                                        let id = thread.read(cx).session_id().0.to_string();
+                                    }
+                                    if let Some(session_id) =
+                                        &conversation_view.read(cx).root_session_id
+                                    {
+                                        let id = session_id.0.to_string();
                                         menu = menu.entry("Copy Session ID", None, move |_, cx| {
                                             cx.write_to_clipboard(ClipboardItem::new_string(
                                                 id.clone(),
@@ -6372,10 +6375,23 @@ impl AgentPanel {
             .justify_between();
 
         let empty_thread_title = matches!(mode, ToolbarMode::EmptyThread).then(|| {
-            Label::new(format!("New {} Thread", selected_agent_label))
-                .color(Color::Muted)
-                .truncate()
-                .into_any_element()
+            let saved_title = self.visible_conversation_view().and_then(|view| {
+                let view = view.read(cx);
+                view.unloaded_connection(cx)?;
+                Some(
+                    ThreadMetadataStore::try_global(cx)?
+                        .read(cx)
+                        .entry(view.thread_id)?
+                        .display_title(),
+                )
+            });
+            Label::new(
+                saved_title
+                    .unwrap_or_else(|| format!("New {} Thread", selected_agent_label).into()),
+            )
+            .color(Color::Muted)
+            .truncate()
+            .into_any_element()
         });
 
         let toolbar_content = {
@@ -6430,10 +6446,10 @@ impl AgentPanel {
                         .children(sandbox_status)
                         .when(self.session_link(cx).is_some(), |this| {
                             let conversation = self.visible_conversation_view().cloned();
-                            let generating = conversation
+                            let can_generate = conversation
                                 .as_ref()
                                 .and_then(|view| view.read(cx).root_thread_view())
-                                .is_some_and(|view| view.read(cx).is_generating_title(cx));
+                                .is_some_and(|view| !view.read(cx).is_generating_title(cx));
                             let automatic = conversation.as_ref().is_some_and(|view| {
                                 ThreadMetadataStore::global(cx)
                                     .read(cx)
@@ -6442,7 +6458,7 @@ impl AgentPanel {
                             this.child(
                                 IconButton::new("generate-opencode-title", IconName::ZedAssistant)
                                     .when(automatic, |button| button.icon_color(Color::Accent))
-                                    .disabled(generating)
+                                    .disabled(!can_generate)
                                     .tooltip(move |_, cx| {
                                         Tooltip::with_meta(
                                             if automatic {

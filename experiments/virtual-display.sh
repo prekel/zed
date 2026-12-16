@@ -16,7 +16,7 @@ export WAYLAND_DISPLAY=""
 export DISPLAY=":$((200 + RANDOM % 15000))"
 touch "$XAUTHORITY"
 xauth add "$DISPLAY" . "$(mcookie)"
-PROOT_NO_SECCOMP=1 setsid proot -b "$prefix/bin/xkbcomp:/usr/bin/xkbcomp!" -b "$tmp/socket:/tmp/.X11-unix!" Xvfb "$DISPLAY" -nolisten tcp -auth "$XAUTHORITY" -screen 0 1440x900x24 > "$here/xvfb.log" 2>&1 &
+PROOT_NO_SECCOMP=1 setsid proot -b "$prefix/bin/xkbcomp:/usr/bin/xkbcomp!" -b "$tmp/socket:/tmp/.X11-unix!" Xvfb "$DISPLAY" -noreset -nolisten tcp -auth "$XAUTHORITY" -screen 0 1440x900x24 > "$here/xvfb.log" 2>&1 &
 server=$!
 cleanup() {
   kill -TERM -- "-$server" 2>/dev/null || true

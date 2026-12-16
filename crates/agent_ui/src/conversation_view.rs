@@ -81,7 +81,7 @@ use super::entry_view_state::EntryViewState;
 use crate::ModeSelector;
 use crate::ModelSelectorPopover;
 use crate::agent_connection_store::{
-    AgentConnectedState, AgentConnectionEntryEvent, AgentConnectionStore,
+    AgentConnectedState, AgentConnectionEntry, AgentConnectionEntryEvent, AgentConnectionStore,
 };
 use crate::agent_diff::AgentDiff;
 use crate::completion_provider::{AgentContextSelection, AvailableSkill};
@@ -994,6 +994,9 @@ enum ServerState {
     LoadError {
         error: LoadError,
     },
+    Moved {
+        directory: PathBuf,
+    },
     Connected(ConnectedServerState),
 }
 
@@ -1275,6 +1278,7 @@ impl ConversationView {
             ServerState::Loading {
                 connection: None, ..
             }
+            | ServerState::Moved { .. }
             | ServerState::LoadError { .. } => None,
         }
     }
@@ -1382,6 +1386,7 @@ impl ConversationView {
         }
         let session_work_dirs = work_dirs.unwrap_or_else(|| project.read(cx).default_path_list(cx));
 
+        let local = project.read(cx).is_local() && !project.read(cx).is_via_collab();
         let connection_entry = connection_store.update(cx, |store, cx| {
             store.request_connection(connection_key, agent.clone(), cx)
         });
@@ -1460,6 +1465,22 @@ impl ConversationView {
                 return;
             };
             let result = if let Some(session_id) = resume_session_id.clone() {
+                if local
+                    && !recovering
+                    && let Some(directory) = crate::agent_panel::move_thread::moved_directory(
+                        &connection,
+                        &session_id,
+                        &session_work_dirs,
+                        cx,
+                    )
+                    .await
+                {
+                    this.update(cx, |this, cx| {
+                        this.set_server_state(ServerState::Moved { directory }, cx);
+                    })
+                    .log_err();
+                    return;
+                }
                 cx.update(|_, cx| {
                     if connection.supports_load_session() {
                         connection.clone().load_session(
@@ -1989,7 +2010,7 @@ impl ConversationView {
         // This handles the case where a thread is restored before authentication completes.
         let should_retry = match &self.server_state {
             ServerState::Loading { .. } => false,
-            ServerState::LoadError { .. } => true,
+            ServerState::Moved { .. } | ServerState::LoadError { .. } => true,
             ServerState::Connected(connected) => {
                 connected.auth_state.is_ok() && connected.has_thread_error(cx)
             }
@@ -2031,6 +2052,7 @@ impl ConversationView {
                 .loading_status
                 .clone()
                 .unwrap_or_else(|| "Loading…".into()),
+            ServerState::Moved { .. } => "Session moved".into(),
             ServerState::LoadError { error, .. } => match error {
                 LoadError::Unsupported { .. } => {
                     format!("Upgrade {}", self.agent.agent_id()).into()
@@ -2054,6 +2076,27 @@ impl ConversationView {
 
     pub fn parent_id(&self) -> ThreadId {
         self.thread_id
+    }
+
+    pub(crate) fn moved_directory(&self) -> Option<&Path> {
+        match &self.server_state {
+            ServerState::Moved { directory } => Some(directory),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn unloaded_connection(&self, cx: &App) -> Option<Rc<dyn AgentConnection>> {
+        if !matches!(
+            self.server_state,
+            ServerState::Moved { .. } | ServerState::LoadError { .. }
+        ) {
+            return None;
+        }
+        let entry = self.connection_store.read(cx).entry(&self.connection_key)?;
+        match entry.read(cx) {
+            AgentConnectionEntry::Connected(state) => Some(state.connection.clone()),
+            _ => None,
+        }
     }
 
     pub fn is_loading(&self) -> bool {
@@ -4091,6 +4134,49 @@ impl Render for ConversationView {
                                 .with_easing(pulsating_between(0.3, 0.7)),
                             |label, delta| label.alpha(delta),
                         ),
+                    )
+                    .into_any()
+            }
+            ServerState::Moved { directory } => {
+                let name = directory
+                    .file_name()
+                    .unwrap_or(directory.as_os_str())
+                    .to_string_lossy();
+                v_flex()
+                    .flex_1()
+                    .size_full()
+                    .justify_end()
+                    .child(
+                        Callout::new()
+                            .icon(IconName::Folder)
+                            .title("OpenCode moved this session")
+                            .description_slot(
+                                h_flex()
+                                    .gap_1()
+                                    .child(
+                                        Button::new(
+                                            "open-moved-session",
+                                            format!("Open in {name}"),
+                                        )
+                                        .style(ButtonStyle::Filled)
+                                        .tooltip(Tooltip::text(directory.display().to_string()))
+                                        .on_click(
+                                            |_, window, cx| {
+                                                window.dispatch_action(
+                                                    Box::new(crate::MoveThreadToWorktree),
+                                                    cx,
+                                                );
+                                            },
+                                        ),
+                                    )
+                                    .child(
+                                        IconButton::new("refresh-location", IconName::RotateCw)
+                                            .tooltip(Tooltip::text("Check session location again"))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.retry_connection(window, cx);
+                                            })),
+                                    ),
+                            ),
                     )
                     .into_any()
             }
@@ -9047,6 +9133,7 @@ pub(crate) mod tests {
                     "Expected LoadError::Other, got: {}",
                     match other {
                         ServerState::Loading { .. } => "Loading (stuck!)",
+                        ServerState::Moved { .. } => "Moved",
                         ServerState::LoadError { .. } => "LoadError (wrong variant)",
                         ServerState::Connected(_) => "Connected",
                     }
