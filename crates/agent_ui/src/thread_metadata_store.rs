@@ -554,6 +554,7 @@ pub struct ArchivedGitWorktree {
 ///
 /// Listens to ConversationView events and updates metadata when the root thread changes.
 pub struct ThreadMetadataStore {
+    auto_title_threads: HashSet<ThreadId>,
     db: ThreadMetadataDb,
     threads: HashMap<ThreadId, ThreadMetadata>,
     threads_by_paths: HashMap<PathList, HashSet<ThreadId>>,
@@ -836,16 +837,45 @@ impl ThreadMetadataStore {
             .filter(|current| current.as_ref() == title)
     }
 
+    const AUTO_TITLE_THREADS: &str = "opencode.auto_title_threads";
+
+    pub(crate) fn auto_title_enabled(&self, thread_id: ThreadId) -> bool {
+        self.auto_title_threads.contains(&thread_id)
+    }
+
+    pub(crate) fn set_auto_title(
+        &mut self,
+        thread_id: ThreadId,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if enabled == self.auto_title_enabled(thread_id) {
+            return;
+        }
+        if enabled {
+            self.auto_title_threads.insert(thread_id);
+        } else {
+            self.auto_title_threads.remove(&thread_id);
+        }
+        let db = KeyValueStore::global(cx);
+        if let Some(value) = serde_json::to_string(&self.auto_title_threads).log_err() {
+            cx.spawn(async move |_, _| db.write_kvp(Self::AUTO_TITLE_THREADS.into(), value).await)
+                .detach_and_log_err(cx);
+        }
+        cx.notify();
+    }
+
     pub fn set_title_override(
         &mut self,
         thread_id: ThreadId,
         title: SharedString,
         cx: &mut Context<Self>,
     ) {
+        self.set_auto_title(thread_id, false, cx);
         self.replace_title_override(thread_id, Some(title), cx);
     }
 
-    fn replace_title_override(
+    pub(crate) fn replace_title_override(
         &mut self,
         thread_id: ThreadId,
         title_override: Option<SharedString>,
@@ -1388,6 +1418,7 @@ impl ThreadMetadataStore {
     }
 
     pub fn delete(&mut self, thread_id: ThreadId, cx: &mut Context<Self>) {
+        self.set_auto_title(thread_id, false, cx);
         if let Some(thread) = self.threads.get(&thread_id) {
             if let Some(sid) = &thread.session_id {
                 self.threads_by_session.remove(sid);
@@ -1503,6 +1534,12 @@ impl ThreadMetadataStore {
             reload_task: None,
             is_loaded: false,
             conversation_subscriptions: HashMap::default(),
+            auto_title_threads: KeyValueStore::global(cx)
+                .read_kvp(Self::AUTO_TITLE_THREADS)
+                .log_err()
+                .flatten()
+                .and_then(|value| serde_json::from_str(&value).log_err())
+                .unwrap_or_default(),
             moving_threads: HashSet::default(),
             pending_thread_ops_tx: tx,
             title_edits: HashMap::default(),
@@ -2375,6 +2412,38 @@ mod tests {
                 assert_eq!(row.title, metadata.title);
             });
         }
+    }
+
+    #[gpui::test]
+    async fn manual_rename_pins_only_the_selected_thread(cx: &mut TestAppContext) {
+        init_test(cx);
+        let metadata = make_metadata("session-1", "Original", Utc::now(), PathList::default());
+        let thread_id = metadata.thread_id;
+        let other_id = ThreadId::new();
+        cx.update(|cx| {
+            ThreadMetadataStore::global(cx).update(cx, |store, cx| {
+                store.save(metadata, cx);
+                assert!(!store.auto_title_enabled(thread_id));
+                store.set_auto_title(thread_id, true, cx);
+                store.set_auto_title(other_id, true, cx);
+                store.replace_title_override(thread_id, Some("Generated".into()), cx);
+                assert!(store.auto_title_enabled(thread_id));
+                store.set_title_override(thread_id, "Pinned".into(), cx);
+                assert!(!store.auto_title_enabled(thread_id));
+                assert!(store.auto_title_enabled(other_id));
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let stored = KeyValueStore::global(cx)
+                .read_kvp(ThreadMetadataStore::AUTO_TITLE_THREADS)
+                .expect("database read")
+                .expect("saved opt-in");
+            assert_eq!(
+                serde_json::from_str::<Vec<ThreadId>>(&stored).expect("thread IDs"),
+                vec![other_id]
+            );
+        });
     }
 
     #[gpui::test]

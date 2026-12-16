@@ -2145,6 +2145,7 @@ impl ConversationView {
                     });
                     active.update(cx, |active, cx| {
                         active.sync_elicitation_state_for_entry(index, window, cx);
+                        active.track_opencode_compaction(index, window, cx);
                         active.sync_editor_mode(cx);
                         active.sync_generating_indicator(cx);
                     });
@@ -2166,6 +2167,7 @@ impl ConversationView {
                             cx.notify();
                         }
                         active.sync_elicitation_state_for_entry(*index, window, cx);
+                        active.track_opencode_compaction(*index, window, cx);
                         active.auto_expand_streaming_thought(cx);
                         active.sync_generating_indicator(cx);
                     });

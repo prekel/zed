@@ -7022,6 +7022,10 @@ impl Sidebar {
                                     link.clone(),
                                 ));
                             });
+                            let side = match AgentSettings::get_global(cx).sidebar_side() {
+                                SidebarSide::Left => ui::DocumentationSide::Right,
+                                SidebarSide::Right => ui::DocumentationSide::Left,
+                            };
                             if !title_generating {
                                 let sidebar = sidebar.clone();
                                 let view = thread_workspace
@@ -7035,10 +7039,6 @@ impl Sidebar {
                                             .conversation_view_for_id(&thread_id, cx)
                                             .cloned()
                                     });
-                                let side = match AgentSettings::get_global(cx).sidebar_side() {
-                                    SidebarSide::Left => ui::DocumentationSide::Right,
-                                    SidebarSide::Right => ui::DocumentationSide::Left,
-                                };
                                 menu = menu.item(
                                     agent_ui::ConversationView::opencode_title_entry(view, side)
                                         .handler(move |window, cx| {
@@ -7055,6 +7055,9 @@ impl Sidebar {
                                         }),
                                 );
                             }
+                            menu = menu.item(agent_ui::ConversationView::auto_title_entry(
+                                thread_id, side, cx,
+                            ));
                         }
                         if can_open_as_markdown {
                             menu = menu.entry("Open Thread as Markdown", None, {

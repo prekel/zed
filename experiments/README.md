@@ -1,6 +1,6 @@
 # Moving OpenCode threads in Zed
 
-This branch builds on Zed v1.32.0. It targets OpenCode 2.2.1 configured as a local external agent named OpenCode with the single argument `acp`. Open a single Git worktree root and create the destination worktree first.
+This branch builds on Zed v1.32.0. It targets OpenCode 2.5.1 configured as a local external agent named OpenCode with the single argument `acp`. Open a single Git worktree root and create the destination worktree first.
 
 Follow the [Linux development guide](https://zed.dev/docs/development/linux) to install the system dependencies. With Rust, Git, Python 3 and OpenCode on PATH, run these commands from the repository root.
 
@@ -41,12 +41,21 @@ Set `agent.thread_summary_model` to choose a model. If only `agent.commit_messag
 
 In the isolated demo, the title provider runs on localhost. Try generating a title before and after sending `/compact`. The expected titles are **First title** and **Worktree title**. Only this test profile logs requests to `title-requests.jsonl`.
 
+### Automatic title updates
+
+Right-click a saved local OpenCode session or use its **…** menu and check **Auto-update Title**. The sparkle button takes the accent color. The setting is off by default and follows the Zed thread across restarts and worktree moves. Edit the title manually to pin it, or uncheck the menu item to keep the current title. Clicking the sparkle button still generates a title once.
+
+While Zed is connected, a new automatic compaction can send up to 500 characters from **Objective** (or **Goal**) and **Work State → Active** to the title model above. That text can be sensitive and the configured provider may charge for each request. Zed skips unrecognized summaries, failed compactions, history replay and consecutive identical excerpts in the same view. It never uses the first prompt as an automatic fallback. OpenCode 2.5.1 sends no reason in its standard ACP compaction update, so Zed identifies manual `/compact` turns from the submitted command.
+
+For an offline check in the demo, send `FIRST-TURN`, enable the option, send `HIGH-USAGE`, wait for the response, then send `Next input`. The local provider reports a nearly full context and real OpenCode compacts it. Expect **Worktree validation** and one request in the fixture’s `title-requests.jsonl`. A manual `/compact` and reopening the session should leave that count unchanged.
+
 ## Regression tests
 
 ```sh
 bash experiments/zed-env.sh cargo test -p agent_ui move_thread
 bash experiments/zed-env.sh cargo test -p agent_ui opencode_title
 bash experiments/virtual-display.sh python3 -u experiments/sidebar_smoke.py --title
+bash experiments/virtual-display.sh python3 -u experiments/sidebar_smoke.py --auto-title
 bash experiments/virtual-display.sh python3 -u experiments/sidebar_smoke.py --single-worktree
 python3 experiments/acp_history_probe.py
 bash experiments/virtual-display.sh python3 -u experiments/gui_regression.py

@@ -131,6 +131,23 @@ def move(destination, expect_success=True):
     )
     try:
         time.sleep(2)
+        if destination == other:
+            info = subprocess.check_output(
+                [
+                    "opencode",
+                    "api",
+                    "--server",
+                    f"http://127.0.0.1:{port}",
+                    "session.get",
+                    "--param",
+                    f"sessionID={sid}",
+                ],
+                cwd=main,
+                env=env,
+                timeout=30,
+            )
+            assert json.loads(info)["data"]["location"]["directory"] == str(main), info
+            print("Confirmed session still in main before move")
         result = subprocess.run(
             [
                 "opencode",
@@ -171,12 +188,16 @@ a = ACP()
 a.init()
 for method, code in [("session/load", -32602), ("session/move", -32601)]:
     try:
-        a.req(method, {"sessionId": sid, "cwd": str(other), "mcpServers": []})
+        _, updates = a.req(
+            method, {"sessionId": sid, "cwd": str(other), "mcpServers": []}
+        )
     except RuntimeError as error:
         assert str(code) in str(error), error
         print("Observed", method, code)
     else:
-        raise AssertionError(f"OpenCode behavior changed for {method}")
+        assert method == "session/load", method
+        assert "FIRST-TURN" in json.dumps(updates)
+        a.req("session/close", {"sessionId": sid})
 a.close()
 move(other)
 a = ACP()
