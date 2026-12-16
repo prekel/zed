@@ -747,7 +747,7 @@ pub struct ThreadView {
     pub workspace: WeakEntity<Workspace>,
     pub entry_view_state: Entity<EntryViewState>,
     pub title_editor: Entity<Editor>,
-    generating_opencode_title: bool,
+    opencode_title: opencode_title::TitleState,
     title_editor_sync_version: Option<(gpui::EntityId, clock::Global)>,
     pub config_options_view: Option<Entity<ConfigOptionsView>>,
     pub mode_selector: Option<Entity<ModeSelector>>,
@@ -1299,7 +1299,7 @@ impl ThreadView {
             entry_view_state,
             title_editor,
             title_editor_sync_version,
-            generating_opencode_title: false,
+            opencode_title: Default::default(),
             config_options_view,
             mode_selector,
             model_selector,
@@ -3417,6 +3417,10 @@ impl ThreadView {
                 store.set_title_override(thread_id, title.clone(), cx);
             });
         }
+        self.send_title_to_agent(title, cx);
+    }
+
+    fn send_title_to_agent(&mut self, title: SharedString, cx: &mut Context<Self>) {
         self.thread.update(cx, |thread, cx| {
             if thread.can_set_title(cx) {
                 thread.set_title(title, cx).detach_and_log_err(cx);

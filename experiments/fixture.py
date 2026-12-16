@@ -122,14 +122,25 @@ class LLM(BaseHTTPRequestHandler):
             if data.get("model") == "title-test":
                 with (root / "title-requests.jsonl").open("a") as log:
                     print(json.dumps(data), file=log)
-                message = (
-                    "Worktree title" if "Review worktrees" in latest else "First title"
-                )
-            elif "## Objective" in str(msgs):
+                if "Check history" in latest:
+                    message = "History check"
+                elif "Validate edits" in latest:
+                    message = "Worktree validation"
+                elif "Review worktrees" in latest:
+                    message = "Worktree title"
+                else:
+                    message = "First title"
+            elif "## Objective" in latest and not str(
+                msgs[last_user].get("content")
+            ).startswith("<conversation-checkpoint>"):
+                if "HIGH-USAGE-AGAIN" in str(msgs):
+                    active = "Check history"
+                else:
+                    active = "Validate edits" if "HIGH-USAGE" in str(msgs) else "(none)"
                 message = (
                     "## Objective\n- Review worktrees\n\n## Requirements\n- PRIVATE-FILES\n"
                     "## Decisions\n- (none)\n## Work State\n### Completed\n- (none)\n"
-                    "### Active\n- (none)\n### Blocked\n- (none)\n## Next Move\n1. (none)\n"
+                    f"### Active\n- {active}\n### Blocked\n- (none)\n## Next Move\n1. (none)\n"
                     "## Relevant Files\n- (none)\n## Important Context\n- (none)"
                 )
             if "UNRELATED" in latest and (root / "session-link").exists():
@@ -139,13 +150,16 @@ class LLM(BaseHTTPRequestHandler):
                 {"choices": [{"delta": {"content": message}, "finish_reason": None}]},
                 {"choices": [{"delta": {}, "finish_reason": "stop"}]},
             ]
+        tokens = (
+            95000 if "HIGH-USAGE" in latest and "## Objective" not in latest else 10
+        )
         chunks.append(
             {
                 "choices": [],
                 "usage": {
-                    "prompt_tokens": 10,
+                    "prompt_tokens": tokens,
                     "completion_tokens": 1,
-                    "total_tokens": 11,
+                    "total_tokens": tokens + 1,
                 },
             }
         )

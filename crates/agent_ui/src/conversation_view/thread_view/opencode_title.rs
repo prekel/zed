@@ -1,5 +1,5 @@
 use super::*;
-use acp_thread::ContextCompactionStatus;
+use acp_thread::{ContextCompaction, ContextCompactionId, ContextCompactionStatus};
 use anyhow::ensure;
 use language_model::{CompletionIntent, LanguageModelRequest, LanguageModelRequestMessage, Role};
 use workspace::notifications::NotifyTaskExt as _;
@@ -16,6 +16,80 @@ fn excerpt(text: &str) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+fn summary_text(compaction: &ContextCompaction) -> String {
+    compaction
+        .summary
+        .source_blocks()
+        .iter()
+        .filter_map(|block| match block {
+            acp_v2::ContentBlock::Text(text) => Some(text.text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn section(summary: &str, headings: &[&str]) -> Option<String> {
+    let mut lines = summary.lines().map(str::trim);
+    if !lines.any(|line| headings.contains(&line)) {
+        return None;
+    }
+    let body = lines.take_while(|line| !line.starts_with('#')).join(" ");
+    excerpt(body.trim_start().trim_start_matches("- "))
+        .filter(|text| !text.eq_ignore_ascii_case("(none)"))
+}
+
+fn auto_excerpt(summary: &str) -> Option<String> {
+    let objective = section(summary, &["## Objective", "## Goal"]);
+    let active = summary
+        .lines()
+        .map(str::trim)
+        .skip_while(|line| *line != "## Work State")
+        .skip(1)
+        .take_while(|line| !line.starts_with("## ") && !line.starts_with("# "))
+        .join("\n");
+    match (objective, section(&active, &["### Active"])) {
+        (Some(objective), Some(active)) => {
+            let objective = objective
+                .chars()
+                .take(MAX_EXCERPT_CHARS / 2)
+                .collect::<String>();
+            excerpt(&format!("{objective} — {active}"))
+        }
+        (objective, active) => objective.or(active),
+    }
+}
+
+#[derive(Default)]
+pub(super) struct TitleState {
+    generating: bool,
+    live_compaction: Option<ContextCompactionId>,
+    last_excerpt: Option<String>,
+    pending: Option<String>,
+}
+
+impl TitleState {
+    fn observe(&mut self, compaction: &ContextCompaction, automatic: bool) -> Option<String> {
+        // OpenCode replays completed summaries on session/load, without a start event.
+        if compaction.status == ContextCompactionStatus::InProgress {
+            self.live_compaction = automatic.then(|| compaction.id.clone());
+            return None;
+        }
+        if self.live_compaction.as_ref() != Some(&compaction.id) {
+            return None;
+        }
+        self.live_compaction = None;
+        if !automatic || compaction.status != ContextCompactionStatus::Completed {
+            return None;
+        }
+        let text = auto_excerpt(&summary_text(compaction))?;
+        if self.generating {
+            self.pending = Some(text);
+            return None;
+        }
+        (self.last_excerpt.as_ref() != Some(&text)).then_some(text)
+    }
+}
+
 fn title_source(entries: &[AgentThreadEntry]) -> Option<(&'static str, String)> {
     for entry in entries.iter().rev() {
         let AgentThreadEntry::ContextCompaction(compaction) = entry else {
@@ -24,21 +98,14 @@ fn title_source(entries: &[AgentThreadEntry]) -> Option<(&'static str, String)> 
         if compaction.status != ContextCompactionStatus::Completed {
             continue;
         }
-        let summary = compaction
-            .summary
-            .source_blocks()
-            .iter()
-            .filter_map(|block| match block {
-                acp_v2::ContentBlock::Text(text) => Some(text.text.as_str()),
-                _ => None,
-            })
-            .collect::<String>();
-        let mut lines = summary.lines().map(str::trim);
-        if lines.any(|line| matches!(line, "## Objective" | "## Goal")) {
-            let objective = lines.take_while(|line| !line.starts_with('#')).join(" ");
-            if let Some(text) = excerpt(objective.trim_start().trim_start_matches("- ")) {
-                return Some(("latest summary objective", text));
-            }
+        let summary = summary_text(compaction);
+        if let Some(text) = section(&summary, &["## Objective", "## Goal"]) {
+            return Some(("latest summary objective", text));
+        } else if summary
+            .lines()
+            .any(|line| matches!(line.trim(), "## Objective" | "## Goal"))
+        {
+            continue;
         } else if let Some(text) = excerpt(&summary) {
             return Some(("latest summary", text));
         }
@@ -126,6 +193,38 @@ impl ConversationView {
         }
     }
 
+    pub fn auto_title_entry(
+        id: ThreadId,
+        side: ui::DocumentationSide,
+        cx: &App,
+    ) -> ContextMenuEntry {
+        let store = ThreadMetadataStore::global(cx);
+        let enabled = store.read(cx).auto_title_enabled(id);
+        ContextMenuEntry::new("Auto-update Title")
+            .toggle(ui::IconPosition::End, enabled)
+            .documentation_aside(side, move |cx| {
+                let model = title_model(cx)
+                    .map(|model| format!("{} · {}", model.provider_name().0, model.name().0))
+                    .unwrap_or_else(|error| error.to_string());
+                let hint = format!(
+                    "After automatic compaction, send up to {MAX_EXCERPT_CHARS} characters from the objective and active work."
+                );
+                v_flex()
+                    .gap_1()
+                    .child(Label::new(model).size(LabelSize::Small).color(Color::Accent))
+                    .child(Label::new(hint).size(LabelSize::Small))
+                    .child(
+                        Label::new("Rename manually to pin the title.")
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .into_any_element()
+            })
+            .handler(move |_, cx| {
+                store.update(cx, |store, cx| store.set_auto_title(id, !enabled, cx));
+            })
+    }
+
     pub fn opencode_title_entry(
         view: Option<Entity<Self>>,
         side: ui::DocumentationSide,
@@ -142,14 +241,55 @@ impl ConversationView {
 
 impl ThreadView {
     pub fn is_generating_title(&self, cx: &App) -> bool {
-        self.generating_opencode_title
+        self.opencode_title.generating
             || self
                 .as_native_thread(cx)
                 .is_some_and(|thread| thread.read(cx).is_generating_title())
     }
 
+    pub(crate) fn track_opencode_compaction(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let thread = self.thread.read(cx);
+        let Some(AgentThreadEntry::ContextCompaction(compaction)) = thread.entries().get(index)
+        else {
+            return;
+        };
+        if self.is_subagent()
+            || !ThreadMetadataStore::try_global(cx)
+                .is_some_and(|store| store.read(cx).auto_title_enabled(self.root_thread_id))
+        {
+            return;
+        }
+        let manual = thread
+            .latest_submission_id()
+            .and_then(|id| thread.submission(id))
+            .and_then(|submission| submission.content.first())
+            .is_some_and(|block| match block {
+                acp_v2::ContentBlock::Text(text) => {
+                    text.text.split_whitespace().next() == Some("/compact")
+                }
+                _ => false,
+            });
+        if let Some(text) = self.opencode_title.observe(compaction, !manual) {
+            self.request_opencode_title(Some(text), window, cx);
+        }
+    }
+
     pub(crate) fn generate_opencode_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.generating_opencode_title {
+        self.request_opencode_title(None, window, cx);
+    }
+
+    fn request_opencode_title(
+        &mut self,
+        automatic: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.opencode_title.generating {
             return;
         }
         let store = ThreadMetadataStore::global(cx);
@@ -167,14 +307,20 @@ impl ThreadView {
                 "Select a local OpenCode session"
             );
             let previous_title = metadata.title();
-            let (_, text) = title_source(self.thread.read(cx).entries())
-                .context("No summary or user prompt available for this thread")?;
+            let text = match &automatic {
+                Some(text) => text.clone(),
+                None => {
+                    title_source(self.thread.read(cx).entries())
+                        .context("No summary or user prompt available for this thread")?
+                        .1
+                }
+            };
             let model = title_model(cx)?;
             let temperature = AgentSettings::temperature_for_model(&model, cx);
             anyhow::Ok((previous_title, model, title_request(text, temperature)))
         })();
 
-        self.generating_opencode_title = true;
+        self.opencode_title.generating = true;
         cx.notify();
         cx.spawn_in(window, async move |view, cx| {
             let result = async {
@@ -185,6 +331,11 @@ impl ThreadView {
                     anyhow::Ok((!provider.is_authenticated(cx)).then(|| provider.authenticate(cx)))
                 })?? {
                     authenticate.await?;
+                }
+                if automatic.is_some()
+                    && !store.read_with(cx, |store, _| store.auto_title_enabled(id))
+                {
+                    anyhow::bail!("Automatic titles have been turned off");
                 }
                 let title = agent::stream_thread_title(model, request, cx).await?;
                 let title = title.trim().trim_matches('"').trim();
@@ -198,8 +349,19 @@ impl ThreadView {
             }
             .await;
             view.update_in(cx, |view, window, cx| {
-                view.generating_opencode_title = false;
+                view.opencode_title.generating = false;
                 cx.notify();
+                let enabled = store.read(cx).auto_title_enabled(id);
+                if let Some(next) = view.opencode_title.pending.take()
+                    && enabled
+                    && (Some(&next) != automatic.as_ref() || result.is_err())
+                {
+                    view.request_opencode_title(Some(next), window, cx);
+                    return result.map(|_| ());
+                }
+                if automatic.is_some() && !enabled {
+                    return Ok(());
+                }
                 let (previous_title, title) = result?;
                 let metadata = store
                     .read(cx)
@@ -212,7 +374,14 @@ impl ThreadView {
                         && view.session_id == session_id,
                     "The session or title changed during generation"
                 );
-                view.rename(title, window, cx);
+                view.opencode_title.last_excerpt = automatic;
+                if previous_title.as_ref() != Some(&title) {
+                    view.sync_title_editor(title.clone(), window, cx);
+                    store.update(cx, |store, cx| {
+                        store.save_title_override(id, title.clone(), cx)
+                    });
+                    view.send_title_to_agent(title, cx);
+                }
                 anyhow::Ok(())
             })?
         })
@@ -223,9 +392,7 @@ impl ThreadView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use acp_thread::{
-        ContextCompaction, ContextCompactionId, MessageContent, MessageIdentity, UserMessage,
-    };
+    use acp_thread::{MessageContent, MessageIdentity, UserMessage};
     use language::LanguageRegistry;
 
     fn content(text: &str, cx: &mut App) -> MessageContent {
@@ -256,6 +423,59 @@ mod tests {
             error: None,
             meta: None,
         })
+    }
+
+    #[test]
+    fn auto_title_limits_context_to_objective_and_active_work() {
+        let summary = "## Objective\n- Перенос\n## Requirements\nPRIVATE\n## Work State\n### Completed\nPRIVATE\n### Active\n- Проверка\n### Blocked\nPRIVATE\n## Relevant Files\nPRIVATE";
+        assert_eq!(auto_excerpt(summary).as_deref(), Some("Перенос — Проверка"));
+        assert_eq!(auto_excerpt("unstructured PRIVATE"), None);
+        assert_eq!(
+            auto_excerpt("## Work State\n### Active\n- (none)\n## Files\n### Active\nPRIVATE"),
+            None
+        );
+        let long = format!(
+            "## Goal\n{}\n## Work State\n### Active\n{}",
+            "я".repeat(900),
+            "ю".repeat(900)
+        );
+        let excerpt = auto_excerpt(&long).expect("structured summary");
+        assert_eq!(excerpt.chars().count(), MAX_EXCERPT_CHARS);
+        assert!(excerpt.contains("я — ю"));
+    }
+
+    #[gpui::test]
+    fn auto_title_requires_a_new_successful_automatic_compaction(cx: &mut App) {
+        use ContextCompactionStatus::*;
+        let mut state = TitleState::default();
+        let make = |status, cx: &mut App| {
+            let AgentThreadEntry::ContextCompaction(compaction) =
+                summary(status, "## Objective\n- Review", cx)
+            else {
+                unreachable!()
+            };
+            compaction
+        };
+        let start = make(InProgress, cx);
+        let done = make(Completed, cx);
+        assert_eq!(state.observe(&done, true), None);
+        assert_eq!(state.observe(&start, false), None);
+        assert_eq!(state.observe(&done, true), None);
+        for status in [Failed, Canceled] {
+            assert_eq!(state.observe(&start, true), None);
+            assert_eq!(state.observe(&make(status, cx), true), None);
+            assert_eq!(state.observe(&done, true), None);
+        }
+        assert_eq!(state.observe(&start, true), None);
+        assert_eq!(state.observe(&done, true).as_deref(), Some("Review"));
+        assert_eq!(state.observe(&done, true), None);
+        state.last_excerpt = Some("Review".into());
+        assert_eq!(state.observe(&start, true), None);
+        assert_eq!(state.observe(&done, true), None);
+        state.generating = true;
+        assert_eq!(state.observe(&start, true), None);
+        assert_eq!(state.observe(&done, true), None);
+        assert_eq!(state.pending.as_deref(), Some("Review"));
     }
 
     #[gpui::test]

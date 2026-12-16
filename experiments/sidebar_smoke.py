@@ -48,6 +48,77 @@ def generated_title():
         ).fetchone()[0]
 
 
+def automatic():
+    with sqlite3.connect(
+        f"file:{ui.root}/XDG_DATA_HOME/zed/db/0-dev/db.sqlite?mode=ro", uri=True
+    ) as db:
+        row = db.execute(
+            "SELECT value FROM kv_store WHERE key='opencode.auto_title_threads'"
+        ).fetchone()
+        return row is not None and len(json.loads(row[0])) == 1
+
+
+def check_auto_title():
+    ui.send("ctrl+alt+j")
+    time.sleep(1)
+    requests = ui.root / "title-requests.jsonl"
+    messages = ui.root / "messages.jsonl"
+    right_click(116, 132)
+    ui.wait_for(automatic, seconds=5)
+    right_click(116, 132, "auto-title-menu")
+    ui.send("Escape")
+    assert not requests.exists()
+    ui.send((390, 604), "+HIGH-USAGE", "Return")
+    ui.wait_for(lambda: "HIGH-USAGE" in messages.read_text())
+    time.sleep(2)
+    ui.send((390, 604), "+Next input", "Return")
+    ui.wait_for(lambda: generated_title() == "Worktree validation")
+    time.sleep(1)
+    snap(ui.window, "auto-title-result")
+    assert automatic()
+    assert ui.rows() == [(thread, session, str(ui.root / "main"))]
+    sent = json.loads(requests.read_text())
+    system, user = sent["messages"]
+    assert system["role"] == "system" and user["role"] == "user"
+    assert user["content"] == "Review worktrees — Validate edits", user
+    assert "PRIVATE-FILES" not in str(sent) and session not in str(sent)
+    assert not sent.get("tools")
+    print("Automatic title verified")
+    previous = len(messages.read_text().splitlines())
+    ui.send((390, 604), "+/compact")
+    time.sleep(1)
+    ui.send("Escape", "Return")
+    ui.wait_for(lambda: len(messages.read_text().splitlines()) > previous)
+    time.sleep(2)
+    assert len(requests.read_text().splitlines()) == 1
+    print("Manual /compact skipped")
+    previous = len(ui.loads())
+    (base / "restart-demo").write_text(link)
+    ui.send("ctrl+q")
+    ui.window, ui.pid = ui.wait_for(lambda: ui.find_window(ui.pid))
+    ui.wait_for(
+        lambda: any(load["sessionId"] == session for load in ui.loads()[previous:])
+    )
+    time.sleep(2)
+    snap(ui.window, "auto-title-restart")
+    assert automatic() and generated_title() == "Worktree validation"
+    assert len(requests.read_text().splitlines()) == 1
+    print("Restart and replay verified")
+    ui.send((170, 604), "+HIGH-USAGE-AGAIN", "Return")
+    ui.wait_for(lambda: "HIGH-USAGE-AGAIN" in messages.read_text())
+    time.sleep(2)
+    ui.send((170, 604), "+Check again", "Return")
+    ui.wait_for(lambda: generated_title() == "History check")
+    time.sleep(1)
+    assert len(requests.read_text().splitlines()) == 2
+    assert automatic()
+    print("Second automatic title verified")
+    ui.send((75, 50), "ctrl+a", "+Pinned", "Return")
+    ui.wait_for(lambda: not automatic() and generated_title() == "Pinned", seconds=5)
+    snap(ui.window, "auto-title-pinned")
+    print("PASS automatic title and manual pin")
+
+
 def check_title():
     ui.send("ctrl+alt+j")
     time.sleep(1)
@@ -86,6 +157,7 @@ def check_title():
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--session-link", action="store_true")
 parser.add_argument("--title", action="store_true")
+parser.add_argument("--auto-title", action="store_true")
 parser.add_argument("--single-worktree", action="store_true")
 args = parser.parse_args()
 if args.single_worktree:
@@ -117,6 +189,9 @@ try:
         )
         assert ui.rows() == [(thread, session, str(ui.root / "main"))]
         print("PASS single worktree")
+        sys.exit(0)
+    if args.auto_title:
+        check_auto_title()
         sys.exit(0)
     if args.title:
         check_title()

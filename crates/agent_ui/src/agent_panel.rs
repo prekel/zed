@@ -5893,6 +5893,13 @@ impl AgentPanel {
                                                 }),
                                             );
                                         }
+                                        if can_copy_session_link {
+                                            menu = menu.item(ConversationView::auto_title_entry(
+                                                conversation_view.read(cx).thread_id,
+                                                crate::ui::documentation_aside_side(cx),
+                                                cx,
+                                            ));
+                                        }
                                         let id = thread.read(cx).session_id().0.to_string();
                                         menu = menu.entry("Copy Session ID", None, move |_, cx| {
                                             cx.write_to_clipboard(ClipboardItem::new_string(
@@ -6417,12 +6424,22 @@ impl AgentPanel {
                                 .as_ref()
                                 .and_then(|view| view.read(cx).root_thread_view())
                                 .is_some_and(|view| view.read(cx).is_generating_title(cx));
+                            let automatic = conversation.as_ref().is_some_and(|view| {
+                                ThreadMetadataStore::global(cx)
+                                    .read(cx)
+                                    .auto_title_enabled(view.read(cx).thread_id)
+                            });
                             this.child(
                                 IconButton::new("generate-opencode-title", IconName::ZedAssistant)
+                                    .when(automatic, |button| button.icon_color(Color::Accent))
                                     .disabled(generating)
                                     .tooltip(move |_, cx| {
                                         Tooltip::with_meta(
-                                            "Generate Title",
+                                            if automatic {
+                                                "Generate Title · Auto-update On"
+                                            } else {
+                                                "Generate Title"
+                                            },
                                             None,
                                             ConversationView::opencode_title_hint(
                                                 conversation.as_ref(),
