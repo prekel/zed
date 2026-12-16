@@ -63,6 +63,12 @@ While Zed is connected, a new automatic compaction can send up to 500 characters
 
 For an offline check in the demo, send `FIRST-TURN`, enable the option, send `HIGH-USAGE`, wait for the response, then send `Next input`. The local provider reports a nearly full context and real OpenCode compacts it. Expect **Worktree validation** and one request in the fixture’s `title-requests.jsonl`. A manual `/compact` and reopening the session should leave that count unchanged.
 
+## Stable builds
+
+The fork’s GitHub Actions workflow packages the Stable channel and disables automatic updates from upstream. Download updates from [the fork’s releases](https://github.com/prekel/zed/releases). Close other Stable instances before launching. The default profile shares the official Stable database. Dev uses a separate database, so use **Import Threads** to find existing OpenCode sessions. Local Zed overrides and opt-ins from Dev stay in that profile.
+
+For an isolated Linux test of an extracted release, set `TEST_ZED` to the absolute path of `Zed/libexec/zed-editor` and `ZED_TEST_CHANNEL=stable` when running the GUI scripts below.
+
 ## Regression tests
 
 ```sh

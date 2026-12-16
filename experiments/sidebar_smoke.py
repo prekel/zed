@@ -53,7 +53,7 @@ def clipboard():
 
 def generated_title():
     with sqlite3.connect(
-        f"file:{ui.root}/XDG_DATA_HOME/zed/db/0-dev/db.sqlite?mode=ro", uri=True
+        ui.database_uri(ui.root / "XDG_DATA_HOME/zed"), uri=True
     ) as db:
         return db.execute(
             "SELECT title_override FROM sidebar_threads WHERE session_id=?", (session,)
@@ -62,7 +62,7 @@ def generated_title():
 
 def automatic():
     with sqlite3.connect(
-        f"file:{ui.root}/XDG_DATA_HOME/zed/db/0-dev/db.sqlite?mode=ro", uri=True
+        ui.database_uri(ui.root / "XDG_DATA_HOME/zed"), uri=True
     ) as db:
         row = db.execute(
             "SELECT value FROM kv_store WHERE key='opencode.auto_title_threads'"
