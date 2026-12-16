@@ -307,6 +307,9 @@ pub struct AgentSettingsContent {
     pub commit_message_instructions: Option<String>,
     /// Model to use for generating thread summaries. Defaults to default_model when not specified.
     pub thread_summary_model: Option<LanguageModelSelection>,
+    /// System prompt for manual and automatic OpenCode thread titles.
+    /// Leave blank to use the built-in prompt. Zed sends the excerpt separately.
+    pub opencode_title_prompt: Option<String>,
     /// Model to use for context compaction (`/compact` and auto-compaction).
     /// Falls back to the thread's currently selected model when not specified.
     /// If the configured model is unavailable (provider not registered, model
