@@ -1,4 +1,4 @@
-"""Launch the dev build with a disposable profile and a direct OpenCode executable."""
+"""Launch the test build with a disposable profile and a direct OpenCode executable."""
 
 import argparse
 import json
@@ -50,7 +50,7 @@ def open_project():
 
 
 def saved():
-    with sqlite3.connect(f"file:{profile}/db/0-dev/db.sqlite?mode=ro", uri=True) as db:
+    with sqlite3.connect(ui.database_uri(profile), uri=True) as db:
         return db.execute(
             "SELECT hex(thread_id), session_id, folder_paths FROM sidebar_threads WHERE session_id IS NOT NULL"
         ).fetchall()

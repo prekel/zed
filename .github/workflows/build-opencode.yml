@@ -31,11 +31,13 @@ jobs:
     env:
       CARGO_BUILD_JOBS: "4"
       CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_RELEASE_FAST_DEBUG: "0"
-      CARGO_PROFILE_RELEASE_FAST_OPT_LEVEL: "1"
-      CARGO_PROFILE_RELEASE_FAST_STRIP: debuginfo
-      RELEASE_CHANNEL: dev
-      ZED_RELEASE_CHANNEL: dev
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_STRIP: debuginfo
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      RELEASE_CHANNEL: stable
+      ZED_RELEASE_CHANNEL: stable
+      ZED_UPDATE_EXPLANATION: "Download updates for this unofficial build from https://github.com/prekel/zed/releases"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -73,18 +75,22 @@ jobs:
       - name: Build editor and CLI
         shell: bash
         run: |
-          git rev-parse HEAD
+          export ZED_COMMIT_SHA="$(git rev-parse HEAD)"
+          export RELEASE_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' crates/zed/Cargo.toml)"
+          test -n "$RELEASE_VERSION"
+          echo "RELEASE_VERSION=$RELEASE_VERSION" >> "$GITHUB_ENV"
+          test "$(cat crates/zed/RELEASE_CHANNEL)" = "$ZED_RELEASE_CHANNEL"
           df -h .
           rustc --version
-          cargo build --locked --profile release-fast -p zed -p cli
+          cargo --config .cargo/bundle-config.toml build --locked --release -p zed -p cli
           df -h .
 
       - name: Package Linux
         if: runner.os == 'Linux'
         run: |
           mkdir -p Zed/bin Zed/libexec
-          cp target/release-fast/zed Zed/libexec/zed-editor
-          cp target/release-fast/cli Zed/bin/zed
+          cp target/release/zed Zed/libexec/zed-editor
+          cp target/release/cli Zed/bin/zed
           Zed/libexec/zed-editor --help > /dev/null
           Zed/bin/zed --help > /dev/null
           cp LICENSE-GPL LICENSE-APACHE Zed/
@@ -96,12 +102,21 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Copy-Item target/release-fast/zed.exe Zed/Zed.exe
-          Copy-Item target/release-fast/cli.exe Zed/bin/zed.exe
+          Copy-Item target/release/zed.exe Zed/Zed.exe
+          Copy-Item target/release/cli.exe Zed/bin/zed.exe
           Copy-Item LICENSE-GPL,LICENSE-APACHE Zed/
           git rev-parse HEAD | Set-Content Zed/COMMIT
           Compress-Archive -Path Zed -DestinationPath zed-windows-x86_64.zip
           tar -tf zed-windows-x86_64.zip
+
+      - name: Verify stable channel
+        shell: bash
+        run: |
+          cli=Zed/bin/zed
+          if [[ "$RUNNER_OS" == Windows ]]; then cli=Zed/bin/zed.exe; fi
+          version=$("$cli" --version)
+          echo "$version"
+          [[ "$version" == "Zed $RELEASE_VERSION $(git rev-parse HEAD) "* ]]
 
       - name: Upload archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

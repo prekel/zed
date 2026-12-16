@@ -13,7 +13,7 @@ root="$here/sysroot"
 export LD_LIBRARY_PATH="$root/usr/lib/x86_64-linux-gnu:$root/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export WAYLAND_DISPLAY=''
 export ZED_ALLOW_EMULATED_GPU=1
-export ZED_RELEASE_CHANNEL=dev
+export ZED_RELEASE_CHANNEL="${ZED_TEST_CHANNEL:-dev}"
 profile="${ZED_MOVE_DATA_DIR:-$here/zed-move-profile}"
 mkdir -p "$profile/config"
 if [[ ! -e "$profile/config/settings.json" ]]; then

@@ -2,6 +2,7 @@
 """Exercise the actual Zed GUI on an isolated X11 desktop. Requires no LLM credentials."""
 
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -67,10 +68,13 @@ def loads():
     ]
 
 
+def database_uri(profile):
+    channel = os.environ.get("ZED_TEST_CHANNEL", "dev")
+    return f"file:{profile}/db/0-{channel}/db.sqlite?mode=ro"
+
+
 def rows():
-    with sqlite3.connect(
-        f"file:{root}/XDG_DATA_HOME/zed/db/0-dev/db.sqlite?mode=ro", uri=True
-    ) as db:
+    with sqlite3.connect(database_uri(root / "XDG_DATA_HOME/zed"), uri=True) as db:
         return db.execute(
             "SELECT hex(thread_id),session_id,folder_paths FROM sidebar_threads WHERE session_id IS NOT NULL"
         ).fetchall()
