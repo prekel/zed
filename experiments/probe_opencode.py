@@ -18,6 +18,8 @@ def trace(item):
 
 
 trace(args)
+if args[:2] == ["api", "session.get"] and (root / "fail-get").exists():
+    sys.exit("Injected lookup failure")
 if args[:2] == ["api", "session.move"] and (root / "reject").exists():
     sys.exit("Injected move failure")
 if args[:2] == ["api", "session.move"] and (root / "lost-ack").exists():
