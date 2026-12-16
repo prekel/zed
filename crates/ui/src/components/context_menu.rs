@@ -1949,12 +1949,25 @@ impl ContextMenu {
         let handler = handler.clone();
         let menu = cx.entity().downgrade();
 
+        let show_leading_icon = *icon_position == IconPosition::Start
+            && !matches!(toggle, Some((IconPosition::Start, _)));
+        let toggle_icon = if show_leading_icon {
+            IconName::Check
+        } else {
+            icon.unwrap_or(IconName::Check)
+        };
         let icon_color = if *disabled {
             Color::Muted
         } else if toggle.is_some() {
             icon_color.unwrap_or(Color::Accent)
         } else {
             icon_color.unwrap_or(Color::Default)
+        };
+
+        let leading_icon_color = if *disabled {
+            Color::Muted
+        } else {
+            entry.icon_color.unwrap_or(Color::Default)
         };
 
         let label_color = if *disabled {
@@ -2010,10 +2023,13 @@ impl ContextMenu {
         } else if let Some(icon_name) = icon {
             h_flex()
                 .gap_1p5()
-                .when(
-                    *icon_position == IconPosition::Start && toggle.is_none(),
-                    |flex| flex.child(Icon::new(*icon_name).size(*icon_size).color(icon_color)),
-                )
+                .when(show_leading_icon, |flex| {
+                    flex.child(
+                        Icon::new(*icon_name)
+                            .size(*icon_size)
+                            .color(leading_icon_color),
+                    )
+                })
                 .child(Label::new(label.clone()).color(label_color).truncate())
                 .when(*icon_position == IconPosition::End, |flex| {
                     flex.child(Icon::new(*icon_name).size(*icon_size).color(icon_color))
@@ -2148,11 +2164,7 @@ impl ContextMenu {
                     .when_some(*toggle, |list_item, (position, toggled)| {
                         let contents = div()
                             .flex_none()
-                            .child(
-                                Icon::new(icon.unwrap_or(IconName::Check))
-                                    .color(icon_color)
-                                    .size(*icon_size),
-                            )
+                            .child(Icon::new(toggle_icon).color(icon_color).size(*icon_size))
                             .when(!toggled, |contents| contents.invisible());
 
                         match position {

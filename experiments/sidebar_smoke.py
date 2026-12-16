@@ -12,6 +12,18 @@ import gui_regression as ui
 from pathlib import Path
 from gui import base, run, snap
 
+CUSTOM_PROMPT = "Дай название из двух слов.\nСохрани имя API."
+
+
+def set_title_prompt(prompt):
+    settings_path = ui.root / "XDG_DATA_HOME/zed/config/settings.json"
+    settings = json.loads(settings_path.read_text())
+    if prompt is None:
+        del settings["agent"]["opencode_title_prompt"]
+    else:
+        settings["agent"]["opencode_title_prompt"] = prompt
+    settings_path.write_text(json.dumps(settings))
+
 
 def check_rows(destination):
     expected = {(thread, session, str(ui.root / destination)), unrelated}
@@ -80,6 +92,7 @@ def check_auto_title():
     sent = json.loads(requests.read_text())
     system, user = sent["messages"]
     assert system["role"] == "system" and user["role"] == "user"
+    assert "2–4 words" in system["content"] and "32 characters" in system["content"]
     assert user["content"] == "Review worktrees — Validate edits", user
     assert "PRIVATE-FILES" not in str(sent) and session not in str(sent)
     assert not sent.get("tools")
@@ -104,13 +117,17 @@ def check_auto_title():
     assert automatic() and generated_title() == "Worktree validation"
     assert len(requests.read_text().splitlines()) == 1
     print("Restart and replay verified")
+    set_title_prompt(CUSTOM_PROMPT)
     ui.send((170, 604), "+HIGH-USAGE-AGAIN", "Return")
     ui.wait_for(lambda: "HIGH-USAGE-AGAIN" in messages.read_text())
     time.sleep(2)
     ui.send((170, 604), "+Check again", "Return")
     ui.wait_for(lambda: generated_title() == "History check")
     time.sleep(1)
-    assert len(requests.read_text().splitlines()) == 2
+    first, second = map(json.loads, requests.read_text().splitlines())
+    assert first == sent
+    assert second["messages"][0] == {"role": "system", "content": CUSTOM_PROMPT}
+    assert second["messages"][1]["content"] == "Review worktrees — Check history"
     assert automatic()
     print("Second automatic title verified")
     ui.send((75, 50), "ctrl+a", "+Pinned", "Return")
@@ -121,6 +138,7 @@ def check_auto_title():
 
 def check_title():
     ui.send("ctrl+alt+j")
+    set_title_prompt(CUSTOM_PROMPT)
     time.sleep(1)
     requests = ui.root / "title-requests.jsonl"
     right_click(116, 109, "title-preview")
@@ -128,6 +146,7 @@ def check_title():
     assert not requests.exists()
     right_click(116, 109)
     ui.wait_for(lambda: generated_title() == "First title")
+    set_title_prompt(None)
     ui.send((390, 604), "+/compact")
     time.sleep(1)
     ui.send("Escape", "Return")
@@ -145,6 +164,13 @@ def check_title():
     for data, expected in zip(sent, ["FIRST-TURN", "Review worktrees"]):
         system, user = data["messages"]
         assert system["role"] == "system" and user["role"] == "user"
+        if expected == "FIRST-TURN":
+            assert system["content"] == CUSTOM_PROMPT
+        else:
+            assert (
+                "2–4 words" in system["content"]
+                and "32 characters" in system["content"]
+            )
         assert user["content"] == expected, user
         assert not data.get("tools")
         assert "PRIVATE-FILES" not in str(data) and session not in str(data)
