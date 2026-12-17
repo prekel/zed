@@ -199,6 +199,12 @@ impl ConversationView {
         }
     }
 
+    pub(crate) fn toggle_auto_title(id: ThreadId, cx: &mut App) {
+        ThreadMetadataStore::global(cx).update(cx, |store, cx| {
+            store.set_auto_title(id, !store.auto_title_enabled(id), cx);
+        });
+    }
+
     pub fn auto_title_entry(
         id: ThreadId,
         side: ui::DocumentationSide,
@@ -227,9 +233,7 @@ impl ConversationView {
                     )
                     .into_any_element()
             })
-            .handler(move |_, cx| {
-                store.update(cx, |store, cx| store.set_auto_title(id, !enabled, cx));
-            })
+            .handler(move |_, cx| Self::toggle_auto_title(id, cx))
     }
 
     pub fn opencode_title_entry(

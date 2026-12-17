@@ -10,6 +10,7 @@ import time
 
 import gui_regression as ui
 from pathlib import Path
+from uuid import UUID
 from gui import base, run, snap
 
 CUSTOM_PROMPT = "Дай название из двух слов.\nСохрани имя API."
@@ -67,7 +68,17 @@ def automatic():
         row = db.execute(
             "SELECT value FROM kv_store WHERE key='opencode.auto_title_threads'"
         ).fetchone()
-        return row is not None and len(json.loads(row[0])) == 1
+        return row is not None and str(UUID(thread)) in json.loads(row[0])
+
+
+def right_click_title_button(enabled):
+    assert run("getwindowpid", ui.window) == ui.pid
+    assert run("getwindowfocus") == ui.window
+    run("mousemove", "--window", ui.window, "552", "50", "click", "3")
+    ui.wait_for(lambda: automatic() == enabled, seconds=5)
+    run("mousemove", "--window", ui.window, "700", "200")
+    time.sleep(0.5)
+    snap(ui.window, "auto-title-button-on" if enabled else "auto-title-button-off")
 
 
 def check_auto_title():
@@ -75,11 +86,17 @@ def check_auto_title():
     time.sleep(1)
     requests = ui.root / "title-requests.jsonl"
     messages = ui.root / "messages.jsonl"
-    right_click(116, 132)
-    ui.wait_for(automatic, seconds=5)
+    assert not automatic()
+    right_click_title_button(True)
     right_click(116, 132, "auto-title-menu")
     ui.send("Escape")
+    right_click_title_button(False)
+    right_click(116, 132)
+    ui.wait_for(automatic, seconds=5)
+    right_click_title_button(False)
+    right_click_title_button(True)
     assert not requests.exists()
+    print("Header right-click and sidebar setting in sync")
     ui.send((390, 604), "+HIGH-USAGE", "Return")
     ui.wait_for(lambda: "HIGH-USAGE" in messages.read_text())
     time.sleep(2)
@@ -159,6 +176,7 @@ def check_title():
     snap(ui.window, "title-button")
     ui.send((552, 50))
     ui.wait_for(lambda: generated_title() == "Worktree title")
+    assert not automatic()
     sent = [json.loads(line) for line in requests.read_text().splitlines()]
     assert len(sent) == 2
     for data, expected in zip(sent, ["FIRST-TURN", "Review worktrees"]):

@@ -6384,6 +6384,10 @@ impl AgentPanel {
             .into_any_element()
         });
 
+        let opencode_conversation = self
+            .visible_conversation_view()
+            .filter(|_| self.session_link(cx).is_some())
+            .cloned();
         let toolbar_content = {
             let new_thread_menu = PopoverMenu::new("new_thread_menu")
                 .trigger_with_tooltip(
@@ -6434,22 +6438,29 @@ impl AgentPanel {
                         .flex_none()
                         .gap_1()
                         .children(sandbox_status)
-                        .when(self.session_link(cx).is_some(), |this| {
-                            let conversation = self.visible_conversation_view().cloned();
+                        .when_some(opencode_conversation, |this, conversation| {
+                            let thread_id = conversation.read(cx).thread_id;
                             let can_generate = conversation
-                                .as_ref()
-                                .and_then(|view| view.read(cx).root_thread_view())
+                                .read(cx)
+                                .root_thread_view()
                                 .is_some_and(|view| !view.read(cx).is_generating_title(cx));
-                            let automatic = conversation.as_ref().is_some_and(|view| {
-                                ThreadMetadataStore::global(cx)
-                                    .read(cx)
-                                    .auto_title_enabled(view.read(cx).thread_id)
-                            });
+                            let automatic = ThreadMetadataStore::global(cx)
+                                .read(cx)
+                                .auto_title_enabled(thread_id);
                             this.child(
                                 IconButton::new("generate-opencode-title", IconName::ZedAssistant)
                                     .when(automatic, |button| button.icon_color(Color::Accent))
                                     .disabled(!can_generate)
                                     .tooltip(move |_, cx| {
+                                        let action = if automatic {
+                                            "Right-click to disable auto-update."
+                                        } else {
+                                            "Right-click to enable auto-update."
+                                        };
+                                        let hint = ConversationView::opencode_title_hint(
+                                            Some(&conversation),
+                                            cx,
+                                        );
                                         Tooltip::with_meta(
                                             if automatic {
                                                 "Generate Title · Auto-update On"
@@ -6457,13 +6468,14 @@ impl AgentPanel {
                                                 "Generate Title"
                                             },
                                             None,
-                                            ConversationView::opencode_title_hint(
-                                                conversation.as_ref(),
-                                                cx,
-                                            ),
+                                            format!("{action}\n{hint}"),
                                             cx,
                                         )
                                     })
+                                    .on_right_click(cx.listener(move |_, _, _, cx| {
+                                        ConversationView::toggle_auto_title(thread_id, cx);
+                                        cx.notify();
+                                    }))
                                     .on_click(cx.listener(|panel, _, window, cx| {
                                         panel.generate_opencode_title(window, cx);
                                     })),
