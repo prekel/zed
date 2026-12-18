@@ -1450,6 +1450,7 @@ impl ThreadMetadataStore {
             .try_send((DbOperation::Delete(thread_id), None))
             .log_err();
         crate::draft_prompt_store::delete(thread_id, cx).detach_and_log_err(cx);
+        crate::message_times::delete(thread_id, cx).detach_and_log_err(cx);
         cx.notify();
     }
 

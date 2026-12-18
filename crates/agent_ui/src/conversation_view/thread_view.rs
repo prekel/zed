@@ -779,6 +779,7 @@ pub struct ThreadView {
     pub editing_message: Option<usize>,
     pub message_queue: MessageQueue,
     pub turn_fields: TurnFields,
+    message_times: Option<crate::message_times::MessageTimes>,
     pub discarded_partial_edits: HashSet<acp_v2::ToolCallId>,
     pub is_loading_contents: bool,
     pub new_server_version_available: Option<SharedString>,
@@ -1062,7 +1063,13 @@ impl ThreadView {
 
         subscriptions.push(cx.observe(&thread, |_, _, cx| cx.notify()));
         subscriptions.push(cx.observe(&conversation, |_, _, cx| cx.notify()));
-        subscriptions.push(cx.subscribe(&thread, |this, _, event, cx| {
+        subscriptions.push(cx.subscribe(&thread, |this, thread, event, cx| {
+            if let Some(times) = &mut this.message_times
+                && times.observe(event, thread.read(cx).entries())
+            {
+                times.save(this.root_thread_id, cx).detach_and_log_err(cx);
+                cx.notify();
+            }
             if matches!(
                 event,
                 AcpThreadEvent::ToolAuthorizationRequested(_)
@@ -1345,7 +1352,11 @@ impl ThreadView {
             .recoverable_submissions()
             .map(|(submission_id, _)| submission_id)
             .collect();
+        let message_times = (parent_session_id.is_none()
+            && agent_id.as_ref() != agent::ZED_AGENT_ID.as_ref())
+        .then(|| crate::message_times::MessageTimes::load(root_thread_id, cx));
         let mut this = Self {
+            message_times,
             root_thread_id,
             session_id,
             parent_session_id,
@@ -2560,6 +2571,9 @@ impl ThreadView {
             let generation = this.update(cx, |this, cx| {
                 this.clear_external_source_prompt_warning(cx);
                 this.thread_error.take();
+                if !is_native_command && let Some(times) = &mut this.message_times {
+                    times.start(this.thread.read(cx).entries().len());
+                }
                 (!uses_reported_activity).then(|| this.start_turn(cx))
             })?;
 
@@ -7924,6 +7938,14 @@ impl ThreadView {
                                     })
                                     .text_xs()
                                     .child(editor.clone().into_any_element())
+                                    .when_some(
+                                        self.message_times.as_ref().and_then(|times| times.get(self.thread.read(cx).entries(), entry_ix)),
+                                        |this, times| this.child(
+                                            h_flex().w_full().justify_end().pt_1().child(
+                                                Self::message_time_label(entry_ix, times.sent, None)
+                                            )
+                                        ),
+                                    )
                             )
                             .when(editor_focus, |this| {
                                 let base_container = h_flex()
@@ -8470,6 +8492,22 @@ impl ThreadView {
         None
     }
 
+    fn message_time_label(
+        index: usize,
+        time: chrono::DateTime<chrono::Utc>,
+        duration: Option<Duration>,
+    ) -> impl IntoElement {
+        let (label, tooltip) = crate::message_times::labels(time, duration);
+        div()
+            .id(("message-time", index))
+            .child(
+                Label::new(label)
+                    .size(LabelSize::XSmall)
+                    .color(Color::Muted),
+            )
+            .tooltip(Tooltip::text(tooltip))
+    }
+
     fn render_thread_controls(
         &self,
         thread: &Entity<AcpThread>,
@@ -8536,6 +8574,12 @@ impl ThreadView {
 
         let show_stats = is_thread_bottom && AgentSettings::get_global(cx).show_turn_stats;
 
+        let answer = user_message_index.and_then(|index| {
+            self.message_times
+                .as_ref()?
+                .get(thread.read(cx).entries(), index)?
+                .answer
+        });
         let last_turn_clock = show_stats
             .then(|| {
                 self.turn_fields
@@ -8633,10 +8677,10 @@ impl ThreadView {
             .py_1p5()
             .px_4()
             .justify_end()
-            .opacity(0.4)
+            .opacity(if answer.is_some() { 0.8 } else { 0.4 })
             .hover(|s| s.opacity(1.))
             .when(
-                last_turn_tokens_label.is_some() || last_turn_clock.is_some(),
+                last_turn_tokens_label.is_some() || last_turn_clock.is_some() || answer.is_some(),
                 |this| {
                     this.child(
                         h_flex()
@@ -8645,9 +8689,14 @@ impl ThreadView {
                             .when_some(last_turn_tokens_label, |this, label| {
                                 this.child(label).child(separator_dots())
                             })
-                            .when_some(last_turn_clock, |this, label| {
-                                this.child(label).child(separator_dots())
-                            }),
+                            .when_some(answer, |this, (time, duration)| {
+                                this.child(Self::message_time_label(entry_ix, time, Some(duration)))
+                                    .child(separator_dots())
+                            })
+                            .when_some(
+                                last_turn_clock.filter(|_| answer.is_none()),
+                                |this, label| this.child(label).child(separator_dots()),
+                            ),
                     )
                 },
             )

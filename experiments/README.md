@@ -37,6 +37,19 @@ Codex can retain the writer lock after ACP closes the session. Zed waits for clo
 
 For OpenCode, Zed verifies the destination of `opencode api session.move` with `session.get`, saves the same thread ID, then calls ACP `session/load`. If loading fails after a move, use Retry in the destination. An interruption between the OpenCode and Zed writes can leave their locations out of sync. Verify the directory with `opencode api session.get --param sessionID=ID` before continuing.
 
+## Message times in external ACP conversations
+
+Send a question from Zed. The question shows the local send time. Once the agent finishes, the controls under its final answer show the local completion time and elapsed duration. Hover over either time for the full date and UTC offset. Elapsed time includes tools and permission waits. An interrupted request can have a send time without a completion time.
+
+Zed stores these times locally in its profile, keyed by thread and message. A move keeps the same Zed thread. Importing into a different profile does not transfer the times. History loaded without a recorded time stays blank. This works for the main conversation. For ACP v1, the response ID can identify the exchange when the outgoing prompt lacks a stable ID. A text-only fallback matches the ordinal and a hash of the question. Changing the transcript or its IDs can prevent a match. No prompt text is stored in the timestamp records.
+
+Run these once the test adapters below are available on PATH. The tests hold back a response, check the send time while it is still running, move the conversation, reopen it by link, repeat the same question and cancel another request. Screenshots are saved in `experiments/`.
+
+```sh
+bash experiments/virtual-display.sh python3 -u experiments/message_times_smoke.py
+bash experiments/virtual-display.sh python3 -u experiments/message_times_smoke.py --codex
+```
+
 ## Generate OpenCode and Codex titles
 
 Right-click a saved local OpenCode or Codex session in the sidebar and choose **Generate Title** or click the sparkle button next to the session link in the header. Hover to see the model and, for loaded sessions, the excerpt. Clicking sends the request immediately. Zed opens the selected session if needed. Hovering alone sends nothing.

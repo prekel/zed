@@ -17,6 +17,7 @@ mod inline_assistant;
 mod inline_prompt_editor;
 mod mention_set;
 mod message_editor;
+mod message_times;
 mod mode_selector;
 mod model_search;
 mod model_selector;
