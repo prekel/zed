@@ -954,7 +954,7 @@ pub struct Sidebar {
     thread_switcher: Option<Entity<ThreadSwitcher>>,
     _thread_switcher_subscriptions: Vec<gpui::Subscription>,
     pending_thread_activation: Option<agent_ui::ThreadId>,
-    pending_opencode_action: Option<gpui::Subscription>,
+    pending_session_action: Option<gpui::Subscription>,
     /// Persists live thread statuses across rebuilds so that Running→Completed
     /// transitions can be detected even when the group is collapsed (and
     /// thread entries are not present in the list).
@@ -1137,7 +1137,7 @@ impl Sidebar {
             thread_switcher: None,
             _thread_switcher_subscriptions: Vec::new(),
             pending_thread_activation: None,
-            pending_opencode_action: None,
+            pending_session_action: None,
             live_thread_statuses: HashMap::new(),
             draft_kinds: HashMap::new(),
             view: SidebarView::default(),
@@ -4217,6 +4217,7 @@ impl Sidebar {
 
     pub fn open_session_link(
         &mut self,
+        agent: &'static str,
         session_id: String,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -4230,11 +4231,11 @@ impl Sidebar {
             let session_id = acp::SessionId::new(session_id);
             let metadata = store
                 .read_with(cx, |store, _| store.entry_by_session(&session_id).cloned())
-                .context("Session not found in this profile. Import the OpenCode thread first.")?;
+                .context("Session not found in this profile. Import the thread first.")?;
             anyhow::ensure!(!metadata.archived, "Restore this thread from history first");
             anyhow::ensure!(
-                metadata.session_link().is_some(),
-                "Expected a local OpenCode session"
+                metadata.session_agent() == Some(agent) && metadata.session_link().is_some(),
+                "No matching local session for this agent"
             );
             let path = metadata
                 .folder_paths()
@@ -4273,6 +4274,7 @@ impl Sidebar {
                         .entry_by_session(&session_id)
                         .is_some_and(|current| {
                             current.thread_id == metadata.thread_id
+                                && current.session_agent() == Some(agent)
                                 && current.session_link().is_some()
                                 && current.folder_paths() == metadata.folder_paths()
                         })
@@ -4286,7 +4288,7 @@ impl Sidebar {
         .detach_and_prompt_err("Open session", window, cx, |_, _, _| None);
     }
 
-    fn with_open_opencode_thread(
+    fn with_open_session(
         &mut self,
         id: ThreadId,
         action: fn(&mut AgentPanel, &mut Window, &mut Context<AgentPanel>),
@@ -4300,7 +4302,7 @@ impl Sidebar {
         let Some(metadata) = store.read(cx).entry(id).cloned() else {
             return;
         };
-        self.pending_opencode_action = None;
+        self.pending_session_action = None;
         let open = multi.update(cx, |multi, cx| {
             multi.find_or_create_local_workspace(
                 metadata.folder_paths().clone(),
@@ -4334,13 +4336,13 @@ impl Sidebar {
                 if view.read(cx).is_loading() {
                     let panel = panel.downgrade();
                     let workspace = workspace.downgrade();
-                    sidebar.pending_opencode_action =
+                    sidebar.pending_session_action =
                         Some(
                             cx.observe_in(&view, window, move |sidebar, view, window, cx| {
                                 if view.read(cx).is_loading() {
                                     return;
                                 }
-                                sidebar.pending_opencode_action = None;
+                                sidebar.pending_session_action = None;
                                 if let Some(workspace) = workspace.upgrade()
                                     && sidebar.is_active_workspace(&workspace, cx)
                                     && let Some(panel) = panel.upgrade()
@@ -4356,7 +4358,7 @@ impl Sidebar {
                 anyhow::Ok(())
             })?
         })
-        .detach_and_prompt_err("Open OpenCode thread", window, cx, |_, _, _| None);
+        .detach_and_prompt_err("Open agent thread", window, cx, |_, _, _| None);
     }
 
     fn activate_thread_locally(
@@ -6920,14 +6922,10 @@ impl Sidebar {
 
         let is_zed_thread = thread.metadata.agent_id.as_ref() == ZED_AGENT_ID.as_ref();
         let can_open_as_markdown = thread.is_live || is_zed_thread;
-        let is_opencode = thread
-            .metadata
-            .agent_id
-            .as_ref()
-            .eq_ignore_ascii_case("opencode");
+        let supports_session_actions = thread.metadata.session_agent().is_some();
         let session_link = thread.metadata.session_link();
         let can_move_thread = !can_request_stop
-            && is_opencode
+            && supports_session_actions
             && thread.metadata.remote_connection.is_none()
             && thread.metadata.folder_paths().paths().len() == 1;
         let folder_paths = thread.metadata.folder_paths().clone();
@@ -6996,7 +6994,7 @@ impl Sidebar {
                                 move |window, cx| {
                                     sidebar
                                         .update(cx, |sidebar, cx| {
-                                            sidebar.with_open_opencode_thread(
+                                            sidebar.with_open_session(
                                                 thread_id,
                                                 AgentPanel::move_thread_to_worktree,
                                                 window,
@@ -7008,7 +7006,7 @@ impl Sidebar {
                             );
                         }
 
-                        if is_opencode {
+                        if supports_session_actions {
                             let id = session_id.0.clone();
                             menu = menu.entry("Copy Session ID", None, move |_, cx| {
                                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(
@@ -7044,7 +7042,7 @@ impl Sidebar {
                                         .handler(move |window, cx| {
                                             sidebar
                                                 .update(cx, |sidebar, cx| {
-                                                    sidebar.with_open_opencode_thread(
+                                                    sidebar.with_open_session(
                                                         thread_id,
                                                         AgentPanel::generate_opencode_title,
                                                         window,

@@ -64,7 +64,7 @@ def loads():
     return [
         m["params"]
         for m in trace()
-        if isinstance(m, dict) and m["method"] == "session/load"
+        if isinstance(m, dict) and m["method"] in ("session/load", "session/resume")
     ]
 
 
@@ -105,6 +105,10 @@ def move(destination, fault=None):
     send("Return")
     loaded(previous, destination)
     if fault:
+        if fault == "crash" and os.environ.get("ZED_TEST_CODEX"):
+            log = root / "XDG_DATA_HOME/zed/logs/Zed.log"
+            wait_for(lambda: "ACP v2 agent exited" in log.read_text())
+            time.sleep(0.7)
         snap(window, "regression-" + fault)
         (root / fault).unlink()
         send((464, 669 if fault == "fail-load" else 612))

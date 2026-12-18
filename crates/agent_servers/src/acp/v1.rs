@@ -981,6 +981,42 @@ impl AcpConnection {
             .insert(session_id, PendingAcpSession { thread, task });
     }
 
+    pub fn is_closed(&self) -> bool {
+        self.connection.is_incoming_closed() || self.connection.termination().is_some()
+    }
+
+    pub fn close_for_worktree_move(
+        self: Rc<Self>,
+        id: &acp_v2::SessionId,
+        cx: &mut App,
+    ) -> Task<Result<()>> {
+        let thread = self
+            .sessions
+            .borrow()
+            .get(id)
+            .and_then(|session| session.thread.upgrade());
+        let Some(thread) = thread else {
+            return Task::ready(Err(anyhow!("The source session was released")));
+        };
+        if !self.agent_supports_session_close() || self.pending_sessions.borrow().contains_key(id) {
+            return Task::ready(Err(anyhow!("The agent cannot close this session now")));
+        }
+        let id = id.clone();
+        let request = self
+            .connection
+            .send_request(acp::CloseSessionRequest::new(acp::SessionId::new(
+                id.0.clone(),
+            )))
+            .block_task();
+        cx.spawn(async move |cx| {
+            request.await?;
+            drain_foreground_queue(&self.dispatch_tx).await?;
+            self.remove_session(&id, thread.entity_id(), cx);
+            thread.update(cx, |thread, cx| thread.handle_session_closed(cx));
+            Ok(())
+        })
+    }
+
     fn agent_supports_session_close(&self) -> bool {
         self.agent_capabilities.session_capabilities.close.is_some()
     }
@@ -1932,7 +1968,7 @@ impl AgentConnection for AcpConnection {
         title: SharedString,
         cx: &mut App,
     ) -> Option<Task<Result<SharedString>>> {
-        if !cx.has_flag::<AcpBetaFeatureFlag>() {
+        if !cx.has_flag::<AcpBetaFeatureFlag>() && !crate::is_codex_agent(self.id.as_ref()) {
             return None;
         }
         self.agent_capabilities

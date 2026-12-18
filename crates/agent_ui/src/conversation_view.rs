@@ -1288,11 +1288,16 @@ impl ConversationView {
             .request_elicitations()
     }
 
-    /// Drops the cached connection for this agent (so the next request spawns a
-    /// fresh server process) and rebuilds the thread state from scratch.
     pub(crate) fn retry_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.connection_store.update(cx, |store, cx| {
-            store.restart_connection(self.connection_key.clone(), self.agent.clone(), cx);
+            // A live Codex adapter still owns the writer after a failed resume.
+            if self
+                .root_session_id
+                .as_ref()
+                .is_none_or(|id| store.moved_connection(id, &self.connection_key).is_none())
+            {
+                store.restart_connection(self.connection_key.clone(), self.agent.clone(), cx);
+            }
         });
         self.reset(window, cx);
     }
@@ -1388,6 +1393,12 @@ impl ConversationView {
 
         let local = project.read(cx).is_local() && !project.read(cx).is_via_collab();
         let connection_entry = connection_store.update(cx, |store, cx| {
+            if local
+                && let Some(id) = &resume_session_id
+                && let Some(state) = store.moved_connection(id, &connection_key)
+            {
+                return cx.new(|_| AgentConnectionEntry::Connected(state));
+            }
             store.request_connection(connection_key, agent.clone(), cx)
         });
 

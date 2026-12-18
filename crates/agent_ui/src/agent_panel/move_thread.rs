@@ -15,9 +15,11 @@ fn connection(view: &ConversationView, cx: &App) -> Option<Rc<dyn AgentConnectio
         .or_else(|| view.unloaded_connection(cx))
 }
 
-pub(super) fn is_opencode(view: &ConversationView, cx: &App) -> bool {
-    connection(view, cx)
-        .is_some_and(|connection| connection.telemetry_id().eq_ignore_ascii_case("opencode"))
+pub(super) fn supports_move(view: &ConversationView, cx: &App) -> bool {
+    connection(view, cx).is_some_and(|connection| {
+        connection.telemetry_id().eq_ignore_ascii_case("opencode")
+            || agent_servers::is_codex_agent(connection.agent_id().as_ref())
+    })
 }
 
 // OpenCode can accept session/load with a stale cwd inside the same Git project
@@ -28,6 +30,9 @@ pub(crate) async fn moved_directory(
     paths: &PathList,
     cx: &mut AsyncWindowContext,
 ) -> Option<PathBuf> {
+    if !connection.telemetry_id().eq_ignore_ascii_case("opencode") {
+        return None;
+    }
     let session = Session::new(connection.clone(), id.clone(), paths).ok()?;
     match session.location(false, cx).await {
         Ok(path) => (path != session.source).then_some(path),
@@ -210,8 +215,13 @@ enum MoveKind {
     SwitchWorktree { common_dir: Arc<Path> },
 }
 
+enum Backend {
+    OpenCode(AgentServerCommand),
+    Codex(Rc<dyn AgentConnection>),
+}
+
 struct Session {
-    command: AgentServerCommand,
+    backend: Backend,
     id: acp_v2::SessionId,
     source: PathBuf,
 }
@@ -222,9 +232,24 @@ impl Session {
         id: acp_v2::SessionId,
         paths: &PathList,
     ) -> Result<Self> {
+        let [source] = paths.paths() else {
+            bail!("Open one Git worktree root at a time")
+        };
+        if agent_servers::is_codex_agent(connection.agent_id().as_ref()) {
+            ensure!(
+                connection.telemetry_id().as_ref() == "@agentclientprotocol/codex-acp"
+                    && connection.supports_load_session(),
+                "Use the @agentclientprotocol/codex-acp adapter with session loading enabled"
+            );
+            return Ok(Self {
+                backend: Backend::Codex(connection),
+                id,
+                source: source.clone(),
+            });
+        }
         ensure!(
             connection.telemetry_id().eq_ignore_ascii_case("opencode"),
-            "Only OpenCode threads can be moved"
+            "Only OpenCode and Codex threads can be moved"
         );
         let connection = connection
             .downcast::<agent_servers::AcpConnection>()
@@ -236,11 +261,8 @@ impl Session {
             command.args == ["acp"],
             "Configure OpenCode with the acp argument"
         );
-        let [source] = paths.paths() else {
-            bail!("Open one Git worktree root at a time")
-        };
         Ok(Self {
-            command: command.clone(),
+            backend: Backend::OpenCode(command.clone()),
             id,
             source: source.clone(),
         })
@@ -253,7 +275,10 @@ impl Session {
         id: ThreadId,
         cx: &mut AsyncWindowContext,
     ) -> Result<Option<(Destination, MoveKind)>> {
-        let current = self.location(true, cx).await?;
+        let current = match self.backend {
+            Backend::OpenCode(_) => self.location(true, cx).await?,
+            Backend::Codex(_) => self.source.clone(),
+        };
         let displayed = panel.read_with(cx, |panel, cx| {
             ensure!(panel.movable_thread(cx)?.0 == id, "Active thread changed");
             anyhow::Ok(
@@ -373,9 +398,12 @@ impl Session {
         destination: Option<&Path>,
         cx: &mut AsyncWindowContext,
     ) -> Result<Vec<u8>> {
-        let mut command = util::command::new_command(&self.command.path);
+        let Backend::OpenCode(server) = &self.backend else {
+            bail!("OpenCode command unavailable")
+        };
+        let mut command = util::command::new_command(&server.path);
         command.current_dir(&self.source).kill_on_drop(true);
-        if let Some(env) = &self.command.env {
+        if let Some(env) = &server.env {
             command.envs(env);
         }
         command
@@ -417,6 +445,24 @@ impl Session {
         kind: MoveKind,
         cx: &mut AsyncWindowContext,
     ) -> Result<()> {
+        if let Backend::Codex(connection) = &self.backend {
+            // Codex retains the writer lock after session/close. Reopen on this same
+            // adapter with the destination project's cwd and a fresh history replay.
+            let close = cx.update(|_, cx| {
+                if let Some(v1) = connection
+                    .clone()
+                    .downcast::<agent_servers::AcpConnection>()
+                {
+                    v1.close_for_worktree_move(&self.id, cx)
+                } else {
+                    connection.clone().close_session(&self.id, cx)
+                }
+            })?;
+            return futures::select! {
+                result = close.fuse() => result.context("Could not close the Codex session"),
+                _ = cx.background_executor().timer(Duration::from_secs(20)).fuse() => bail!("Closing the Codex session timed out"),
+            };
+        }
         let current = self.location(true, cx).await?;
         if current == destination {
             // Recover a move interrupted between OpenCode and the Zed metadata write.
@@ -505,15 +551,19 @@ impl AgentPanel {
         );
         let view = self
             .active_conversation_view()
-            .context("Open an OpenCode thread first")?
+            .context("Open an OpenCode or Codex thread first")?
             .read(cx);
         let paths = project.default_path_list(cx);
-        let connection = connection(view, cx).context("Wait for the OpenCode connection")?;
+        let connection = connection(view, cx).context("Wait for the agent connection")?;
         let id = view
             .root_session_id
             .clone()
-            .context("Open a saved OpenCode thread first")?;
+            .context("Open a saved OpenCode or Codex thread first")?;
         let session = Session::new(connection, id.clone(), &paths)?;
+        ensure!(
+            !matches!(session.backend, Backend::Codex(_)) || view.root_thread(cx).is_some(),
+            "Load the Codex thread before moving it"
+        );
         let idle = view.root_thread(cx).is_none_or(|thread| {
             let thread = thread.read(cx);
             thread.session_id() == &id
@@ -557,7 +607,11 @@ impl AgentPanel {
             current == id
                 && active.id == session.id
                 && active.source == session.source
-                && active.command == session.command,
+                && match (&active.backend, &session.backend) {
+                    (Backend::OpenCode(a), Backend::OpenCode(b)) => a == b,
+                    (Backend::Codex(a), Backend::Codex(b)) => Rc::ptr_eq(a, b),
+                    _ => false,
+                },
             "Active thread changed"
         );
         let view_id = self
@@ -659,13 +713,28 @@ impl AgentPanel {
             })?;
             let store = cx.update(|_, cx| ThreadMetadataStore::global(cx))?;
             let source_panel = panel.upgrade().context("Source panel closed")?;
-            source_panel.update_in(cx, |panel, window, cx| {
-                panel.detach_for_move(id, &session, window, cx)
+            if let Backend::Codex(connection) = &session.backend {
+                let origin = source_panel.read_with(cx, |panel, _| panel.connection_store.clone());
+                let receiver =
+                    target_panel.read_with(cx, |panel, _| panel.connection_store.clone());
+                ensure!(origin != receiver, "Already in this workspace");
+                receiver.update(cx, |store, cx| {
+                    store.share_session(origin.read(cx), session.id.clone(), connection)
+                })?;
+            }
+            let source_thread = source_panel.update_in(cx, |panel, window, cx| {
+                // Keep the thread alive until the explicit close is acknowledged.
+                let thread = panel
+                    .active_conversation_view()
+                    .and_then(|view| view.read(cx).root_thread(cx));
+                panel.detach_for_move(id, &session, window, cx)?;
+                anyhow::Ok(thread)
             })??;
 
             // Reopen through session/load even on failure. If the move was committed
             // but its acknowledgement was lost, the old ACP view is no longer safe.
             let result = session.relocate(&destination, kind, cx).await;
+            drop(source_thread);
             let (workspace, destination_panel, outcome) = match result {
                 Ok(()) => {
                     let saved = store.update(cx, |store, cx| {
@@ -675,8 +744,7 @@ impl AgentPanel {
                     (
                         target,
                         target_panel,
-                        persisted
-                            .context("OpenCode moved, but Zed could not persist the new location"),
+                        persisted.context("Zed could not persist the new thread location"),
                     )
                 }
                 Err(error) => (source, source_panel, Err(error)),
@@ -686,17 +754,19 @@ impl AgentPanel {
                     store.moving_threads.remove(&id);
                     store.entry(id).cloned()
                 })
-                .context("OpenCode moved, but the Zed thread is missing")?;
+                .context("The moved thread is missing in Zed")?;
             multi.update(cx, |multi, window, cx| {
                 multi.activate(workspace.clone(), None, window, cx);
                 destination_panel.update(cx, |panel, cx| {
                     let agent = Agent::Custom {
                         id: metadata.agent_id.clone(),
                     };
-                    let server = agent.server(panel.fs.clone(), panel.thread_store.clone());
-                    panel.connection_store.update(cx, |store, cx| {
-                        store.restart_connection(agent.clone(), server, cx)
-                    });
+                    if matches!(session.backend, Backend::OpenCode(_)) {
+                        let server = agent.server(panel.fs.clone(), panel.thread_store.clone());
+                        panel.connection_store.update(cx, |store, cx| {
+                            store.restart_connection(agent.clone(), server, cx)
+                        });
+                    }
                     panel.load_agent_thread(
                         agent,
                         id,

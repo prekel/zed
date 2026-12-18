@@ -61,6 +61,7 @@ pub enum OpenRequestKind {
         external_source_prompt: Option<ExternalSourcePrompt>,
     },
     AgentSession {
+        agent: &'static str,
         session_id: String,
     },
     InstallSkill {
@@ -198,8 +199,8 @@ impl OpenRequest {
                 this.parse_ssh_file_path(&url, cx)?
             } else if let Some(zed_link) = parse_zed_link(&url, cx) {
                 match zed_link {
-                    ZedLink::AgentSession { session_id } => {
-                        this.kind = Some(OpenRequestKind::AgentSession { session_id });
+                    ZedLink::AgentSession { agent, session_id } => {
+                        this.kind = Some(OpenRequestKind::AgentSession { agent, session_id });
                     }
                     ZedLink::Channel { channel_id } => {
                         this.join_channel = Some(channel_id);
@@ -1616,15 +1617,42 @@ mod tests {
     fn test_agent_session_link(cx: &mut TestAppContext) {
         let _app_state = init_test(cx);
         cx.update(|cx| {
-            let parse = |url| OpenRequest::parse(RawOpenRequest {
-                urls: vec![url],
-                ..Default::default()
-            }, cx);
-            let link = client::agent_session_url("ses_Abc-01").expect("valid session ID");
-            let request = parse(link).expect("valid session link");
-            assert!(matches!(request.kind, Some(OpenRequestKind::AgentSession { session_id }) if session_id == "ses_Abc-01"));
-            for id in ["", "..", "ses_a/b", "ses_a?prompt=run", "ses_a#frag", "ses_%2f"] {
-                assert!(client::agent_session_url(id).is_none());
+            let parse = |url| {
+                OpenRequest::parse(
+                    RawOpenRequest {
+                        urls: vec![url],
+                        ..Default::default()
+                    },
+                    cx,
+                )
+            };
+            for agent in ["opencode", "codex"] {
+                let link =
+                    client::agent_session_url(agent, "ses_Abc-01").expect("valid session ID");
+                let request = parse(link).expect("valid session link");
+                assert!(matches!(
+                    request.kind,
+                    Some(OpenRequestKind::AgentSession { agent: parsed, session_id })
+                        if parsed == agent && session_id == "ses_Abc-01"
+                ));
+            }
+            let legacy = parse("zed://agent/session/legacy".into()).expect("legacy link");
+            assert!(matches!(
+                legacy.kind,
+                Some(OpenRequestKind::AgentSession { agent: "opencode", session_id })
+                    if session_id == "legacy"
+            ));
+            for id in [
+                "",
+                "..",
+                "ses_a/b",
+                "codex/",
+                "codex/a/b",
+                "ses_a?prompt=run",
+                "ses_a#frag",
+                "ses_%2f",
+            ] {
+                assert!(client::agent_session_url("codex", id).is_none());
                 assert!(parse(format!("zed://agent/session/{id}")).is_err());
             }
         });

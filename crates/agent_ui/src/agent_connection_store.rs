@@ -1,6 +1,7 @@
 use std::rc::{Rc, Weak};
 
 use acp_thread::{AgentConnection, LoadError};
+use agent_client_protocol::v2::schema::SessionId;
 use agent_servers::{AcpConnection, AcpDebugMessage, AcpV2Connection};
 use agent_servers::{AgentServer, AgentServerDelegate};
 use anyhow::Result;
@@ -84,10 +85,23 @@ impl ActiveAcpConnection {
     }
 }
 
+// A moved session may share its writer with threads in the original workspace.
+// Only the last workspace may shut that process down.
+struct ConnectionOwner(Weak<dyn AgentConnection>);
+
+impl Drop for ConnectionOwner {
+    fn drop(&mut self) {
+        if let Some(connection) = self.0.upgrade() {
+            connection.shutdown();
+        }
+    }
+}
+
 pub struct AgentConnectionStore {
     project: Entity<Project>,
     entries: HashMap<Agent, Entity<AgentConnectionEntry>>,
-    owned_connections: Vec<Weak<dyn AgentConnection>>,
+    owned_connections: Vec<Rc<ConnectionOwner>>,
+    moved_sessions: HashMap<SessionId, Weak<dyn AgentConnection>>,
     shutdown: Option<watch::Sender<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -107,6 +121,7 @@ impl AgentConnectionStore {
             project,
             entries: HashMap::default(),
             owned_connections: Vec::new(),
+            moved_sessions: HashMap::default(),
             shutdown: Some(shutdown),
             _subscriptions: vec![subscription, quit],
         }
@@ -115,13 +130,54 @@ impl AgentConnectionStore {
     fn shutdown_connections(&mut self) {
         drop(self.shutdown.take());
         // Cache replacement must not hide a connection retained by an older view or receipt.
-        for connection in self
+        self.owned_connections.clear();
+        self.moved_sessions.clear();
+    }
+
+    pub(crate) fn share_session(
+        &mut self,
+        source: &Self,
+        session_id: SessionId,
+        connection: &Rc<dyn AgentConnection>,
+    ) -> Result<()> {
+        let writer = Rc::downgrade(connection);
+        let owner = source
             .owned_connections
-            .drain(..)
-            .filter_map(|owner| owner.upgrade())
+            .iter()
+            .find(|owner| owner.0.ptr_eq(&writer))
+            .ok_or_else(|| anyhow::anyhow!("The source connection was released"))?;
+        if !self
+            .owned_connections
+            .iter()
+            .any(|other| Rc::ptr_eq(owner, other))
         {
-            connection.shutdown();
+            self.owned_connections.push(owner.clone());
         }
+        self.moved_sessions
+            .retain(|_, entry| entry.strong_count() > 0);
+        self.moved_sessions.insert(session_id, writer);
+        Ok(())
+    }
+
+    pub(crate) fn moved_connection(
+        &self,
+        id: &SessionId,
+        agent: &Agent,
+    ) -> Option<AgentConnectedState> {
+        let connection = self.moved_sessions.get(id)?.upgrade()?;
+        if &Agent::from(connection.agent_id()) != agent
+            || connection
+                .clone()
+                .downcast::<AcpV2Connection>()
+                .is_some_and(|adapter| adapter.is_closed())
+            || connection
+                .clone()
+                .downcast::<AcpConnection>()
+                .is_some_and(|adapter| adapter.is_closed())
+        {
+            return None;
+        }
+        Some(AgentConnectedState { connection })
     }
 
     pub fn project(&self) -> &Entity<Project> {
@@ -367,8 +423,9 @@ impl AgentConnectionStore {
                         return false;
                     }
                     this.owned_connections
-                        .retain(|connection| connection.strong_count() > 0);
-                    this.owned_connections.push(Rc::downgrade(&connection));
+                        .retain(|owner| owner.0.strong_count() > 0);
+                    this.owned_connections
+                        .push(Rc::new(ConnectionOwner(Rc::downgrade(&connection))));
                     true
                 })
                 .is_ok_and(|registered| registered);
@@ -397,6 +454,54 @@ mod tests {
             atomic::{AtomicBool, Ordering},
         },
     };
+
+    #[gpui::test]
+    async fn moved_session_shares_only_its_writer_until_last_workspace_closes(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/project", serde_json::json!({})).await;
+        let project = Project::test(fs, [Path::new("/project")], cx).await;
+        let source = cx.new(|cx| AgentConnectionStore::new(project.clone(), cx));
+        let target = cx.new(|cx| AgentConnectionStore::new(project, cx));
+        let adapter = StubAgentConnection::new();
+        let entry = source.update(cx, |store, cx| {
+            store.request_connection(
+                Agent::Stub,
+                Rc::new(StubAgentServer::new(adapter.clone())),
+                cx,
+            )
+        });
+        let writer = entry
+            .read_with(cx, |entry, _| entry.wait_for_connection())
+            .await
+            .expect("connected")
+            .connection;
+        let id = SessionId::new("thread");
+        let moved = target.update(cx, |store, cx| {
+            store
+                .share_session(source.read(cx), id.clone(), &writer)
+                .expect("share writer");
+            assert!(store.entry(&Agent::Stub).is_none());
+            assert!(store.moved_connection(&id, &Agent::NativeAgent).is_none());
+            assert!(
+                store
+                    .moved_connection(&SessionId::new("other"), &Agent::Stub)
+                    .is_none()
+            );
+            store
+                .moved_connection(&id, &Agent::Stub)
+                .expect("moved connection")
+        });
+        assert!(Rc::ptr_eq(&writer, &moved.connection));
+        drop(source);
+        cx.update(|_| ());
+        assert_eq!(adapter.shutdown_calls(), 0);
+        drop(target);
+        cx.update(|_| ());
+        assert_eq!(adapter.shutdown_calls(), 1);
+    }
 
     #[gpui::test]
     async fn test_connection_owner_shutdown_includes_replaced_connections(cx: &mut TestAppContext) {

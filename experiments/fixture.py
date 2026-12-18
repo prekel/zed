@@ -119,7 +119,9 @@ class LLM(BaseHTTPRequestHandler):
             ]
         else:
             message = "MOCK-RESPONSE"
-            if data.get("model") == "title-test":
+            if os.getenv("ZED_TEST_TITLE_PLUGIN") and "<excerpt>" in latest:
+                message = "Plugin update" if "Validate edits" in latest else "Plugin title"
+            elif data.get("model") == "title-test":
                 with (root / "title-requests.jsonl").open("a") as log:
                     print(json.dumps(data), file=log)
                 if "Check history" in latest:
@@ -207,6 +209,7 @@ config.mkdir()
     json.dumps(
         {
             "update": "disable",
+            "plugins": [os.environ["ZED_TEST_TITLE_PLUGIN"]] if os.getenv("ZED_TEST_TITLE_PLUGIN") else [],
             "model": "test/test-model",
             "providers": {
                 "test": {

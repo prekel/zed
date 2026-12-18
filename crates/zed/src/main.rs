@@ -1508,7 +1508,7 @@ fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut 
                 })
                 .detach_and_log_err(cx);
             }
-            OpenRequestKind::AgentSession { session_id } => {
+            OpenRequestKind::AgentSession { agent, session_id } => {
                 cx.spawn(async move |cx| {
                     let handle =
                         workspace::get_any_active_multi_workspace(app_state, cx.clone()).await?;
@@ -1520,7 +1520,7 @@ fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut 
                             && !project::DisableAiSettings::get_global(cx).disable_ai
                         {
                             sidebar.update(cx, |sidebar, cx| {
-                                sidebar.open_session_link(session_id, window, cx)
+                                sidebar.open_session_link(agent, session_id, window, cx)
                             });
                         } else {
                             multi.workspace().update(cx, |workspace, cx| {

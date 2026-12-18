@@ -470,6 +470,10 @@ impl AcpV2Connection {
         Ok(result)
     }
 
+    pub fn is_closed(&self) -> bool {
+        is_connection_closed(&self.connection)
+    }
+
     pub fn initialize_request(&self) -> &acp::InitializeRequest {
         &self.initialize_request
     }
@@ -1865,7 +1869,7 @@ impl AgentConnection for AcpV2Connection {
         title: SharedString,
         cx: &mut App,
     ) -> Option<Task<Result<SharedString>>> {
-        if !cx.has_flag::<AcpBetaFeatureFlag>() {
+        if !cx.has_flag::<AcpBetaFeatureFlag>() && !crate::is_codex_agent(self.id.as_ref()) {
             return None;
         }
         self.initialize_response

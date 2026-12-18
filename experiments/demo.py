@@ -1,4 +1,5 @@
 from pathlib import Path
+import os
 import subprocess
 import json
 
@@ -9,11 +10,16 @@ base = Path(__file__).resolve().parent
 zed = root / "XDG_DATA_HOME/zed/config"
 zed.mkdir(parents=True)
 env["LOCAL_TITLE_API_KEY"] = "mock-key"
+agent = "OpenCode"
+if os.getenv("ZED_TEST_CODEX"):
+    from codex_fixture import configure
+    configure()
+    agent = "codex-acp"
 server = {"type": "custom", "command": str(base / "probe_opencode.py"), "args": ["acp"]}
 (zed / "settings.json").write_text(
     json.dumps(
         {
-            "agent_servers": {"OpenCode": server},
+            "agent_servers": {agent: server},
             "agent": {
                 "commit_message_model": {
                     "provider": "local-title",
@@ -43,7 +49,7 @@ server = {"type": "custom", "command": str(base / "probe_opencode.py"), "args": 
                 "bindings": {
                     "ctrl-alt-o": [
                         "agent::NewExternalAgentThread",
-                        {"agent": "OpenCode"},
+                        {"agent": agent},
                     ],
                     "ctrl-alt-m": "agent::MoveThreadToWorktree",
                 },
@@ -72,5 +78,6 @@ try:
         opened = target if target.startswith("zed://agent/session/") else root / target
         (base / "restart-demo").unlink()
 finally:
-    subprocess.run(["opencode", "service", "stop"], env=env, cwd=main)
+    if agent == "OpenCode":
+        subprocess.run(["opencode", "service", "stop"], env=env, cwd=main)
     llm.shutdown()

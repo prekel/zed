@@ -81,6 +81,35 @@ def right_click_title_button(enabled):
     snap(ui.window, "auto-title-button-on" if enabled else "auto-title-button-off")
 
 
+def check_title_plugin():
+    def title():
+        with sqlite3.connect(ui.database_uri(ui.root / "XDG_DATA_HOME/zed"), uri=True) as db:
+            return db.execute(
+                "SELECT title, title_override FROM sidebar_threads WHERE session_id=?", (session,)
+            ).fetchone()
+
+    ui.wait_for(lambda: title() == ("MOCK-RESPONSE", None))
+    ui.send((93, 602), "+/retitle", "Escape", "Return")
+    ui.wait_for(lambda: title() == ("Plugin title", None))
+    ui.send((93, 602), "+/auto-title on", "Escape", "Return")
+    time.sleep(2)
+    ui.send((93, 602), "+HIGH-USAGE", "Return")
+    time.sleep(3)
+    ui.send((93, 602), "+Next input", "Return")
+    ui.wait_for(lambda: title() == ("Plugin update", None))
+    calls = [
+        json.loads(line) for line in (ui.root / "messages.jsonl").read_text().splitlines()
+        if "<excerpt>" in line
+    ]
+    assert len(calls) == 2 and all(len(call) == 1 for call in calls)
+    assert "FIRST-TURN" in calls[0][0]["content"]
+    assert "Review worktrees — Validate edits" in calls[1][0]["content"]
+    assert "PRIVATE-FILES" not in str(calls)
+    assert not (ui.root / "title-requests.jsonl").exists()
+    assert ui.rows() == [(thread, session, str(ui.root / "main"))]
+    print("PASS OpenCode plugin titles in Zed")
+
+
 def check_auto_title():
     ui.send("ctrl+alt+j")
     time.sleep(1)
@@ -203,7 +232,10 @@ parser.add_argument("--session-link", action="store_true")
 parser.add_argument("--title", action="store_true")
 parser.add_argument("--auto-title", action="store_true")
 parser.add_argument("--single-worktree", action="store_true")
+parser.add_argument("--title-plugin", type=Path)
 args = parser.parse_args()
+if args.title_plugin:
+    os.environ["ZED_TEST_TITLE_PLUGIN"] = str(args.title_plugin.resolve(strict=True))
 if args.single_worktree:
     os.environ["ZED_TEST_SINGLE_WORKTREE"] = "1"
 (base / "demo-pid").unlink(missing_ok=True)
@@ -221,7 +253,7 @@ try:
     ui.wait_for(lambda: len(ui.rows()) == 1)
     time.sleep(2)
     ((thread, session, _),) = ui.rows()
-    link = f"zed://agent/session/{session}"
+    link = f"zed://agent/session/opencode/{session}"
     if args.single_worktree:
         ui.send("ctrl+alt+j", "ctrl+alt+m")
         time.sleep(0.5)
@@ -233,6 +265,9 @@ try:
         )
         assert ui.rows() == [(thread, session, str(ui.root / "main"))]
         print("PASS single worktree")
+        sys.exit(0)
+    if args.title_plugin:
+        check_title_plugin()
         sys.exit(0)
     if args.auto_title:
         check_auto_title()
@@ -278,7 +313,7 @@ try:
         time.sleep(2)
         snap(ui.window, "session-link-before")
         ui.send((576, 50))
-        assert clipboard() == f"zed://agent/session/{unrelated[1]}"
+        assert clipboard() == f"zed://agent/session/opencode/{unrelated[1]}"
         previous = len(ui.loads())
         ui.send((358, 149))
     else:

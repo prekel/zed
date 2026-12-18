@@ -2,7 +2,6 @@ use super::*;
 use acp_thread::{ContextCompaction, ContextCompactionId, ContextCompactionStatus};
 use anyhow::ensure;
 use language_model::{CompletionIntent, LanguageModelRequest, LanguageModelRequestMessage, Role};
-use workspace::notifications::NotifyTaskExt as _;
 
 const MAX_EXCERPT_CHARS: usize = 500;
 const DEFAULT_TITLE_PROMPT: &str = "Name the task in the excerpt's language. Use 2–4 words, at most 32 characters. \
@@ -72,6 +71,17 @@ pub(super) struct TitleState {
 
 impl TitleState {
     fn observe(&mut self, compaction: &ContextCompaction, automatic: bool) -> Option<String> {
+        self.observe_with(compaction, automatic, || {
+            auto_excerpt(&summary_text(compaction))
+        })
+    }
+
+    fn observe_with(
+        &mut self,
+        compaction: &ContextCompaction,
+        automatic: bool,
+        source: impl FnOnce() -> Option<String>,
+    ) -> Option<String> {
         // OpenCode replays completed summaries on session/load, without a start event.
         if compaction.status == ContextCompactionStatus::InProgress {
             self.live_compaction = automatic.then(|| compaction.id.clone());
@@ -84,12 +94,39 @@ impl TitleState {
         if !automatic || compaction.status != ContextCompactionStatus::Completed {
             return None;
         }
-        let text = auto_excerpt(&summary_text(compaction))?;
+        let text = source()?;
         if self.generating {
             self.pending = Some(text);
             return None;
         }
         (self.last_excerpt.as_ref() != Some(&text)).then_some(text)
+    }
+}
+
+fn codex_title_source(entries: &[AgentThreadEntry]) -> Option<(&'static str, String)> {
+    // Codex reports completion without a summary. Keep tool results and assistant text private.
+    entries.iter().rev().find_map(|entry| {
+        let AgentThreadEntry::UserMessage(message) = entry else {
+            return None;
+        };
+        message.content.source_blocks().iter().find_map(|block| {
+            let acp_v2::ContentBlock::Text(text) = block else {
+                return None;
+            };
+            let text = text.text.trim();
+            if text.starts_with('/') {
+                return None;
+            }
+            excerpt(text).map(|text| ("latest user prompt", text))
+        })
+    })
+}
+
+fn session_title_source(thread: &AcpThread) -> Option<(&'static str, String)> {
+    if agent_servers::is_codex_agent(thread.connection().agent_id().as_ref()) {
+        codex_title_source(thread.entries())
+    } else {
+        title_source(thread.entries())
     }
 }
 
@@ -189,12 +226,12 @@ impl ConversationView {
         };
         let source = view
             .and_then(|view| view.read(cx).root_thread(cx))
-            .and_then(|thread| title_source(thread.read(cx).entries()));
+            .and_then(|thread| session_title_source(thread.read(cx)));
         if let Some((source, text)) = source {
             format!("{model}\nFrom the {source}\n\n{text}")
         } else {
             format!(
-                "{model}\nSends up to {MAX_EXCERPT_CHARS} characters from the latest summary or first user prompt."
+                "{model}\nSends up to {MAX_EXCERPT_CHARS} characters from the latest prompt (Codex) or summary / first prompt (OpenCode)."
             )
         }
     }
@@ -212,6 +249,16 @@ impl ConversationView {
     ) -> ContextMenuEntry {
         let store = ThreadMetadataStore::global(cx);
         let enabled = store.read(cx).auto_title_enabled(id);
+        let source = if store
+            .read(cx)
+            .entry(id)
+            .and_then(|entry| entry.session_agent())
+            == Some("codex")
+        {
+            "latest user prompt"
+        } else {
+            "objective and active work"
+        };
         ContextMenuEntry::new("Auto-update Title")
             .icon(IconName::ZedAssistant)
             .toggle(ui::IconPosition::End, enabled)
@@ -220,7 +267,7 @@ impl ConversationView {
                     .map(|model| format!("{} · {}", model.provider_name().0, model.name().0))
                     .unwrap_or_else(|error| error.to_string());
                 let hint = format!(
-                    "After automatic compaction, send up to {MAX_EXCERPT_CHARS} characters from the objective and active work."
+                    "After automatic compaction, send up to {MAX_EXCERPT_CHARS} characters from the {source}."
                 );
                 v_flex()
                     .gap_1()
@@ -285,7 +332,14 @@ impl ThreadView {
                 }
                 _ => false,
             });
-        if let Some(text) = self.opencode_title.observe(compaction, !manual) {
+        let text = if agent_servers::is_codex_agent(thread.connection().agent_id().as_ref()) {
+            self.opencode_title.observe_with(compaction, !manual, || {
+                codex_title_source(thread.entries()).map(|(_, text)| text)
+            })
+        } else {
+            self.opencode_title.observe(compaction, !manual)
+        };
+        if let Some(text) = text {
             self.request_opencode_title(Some(text), window, cx);
         }
     }
@@ -315,13 +369,13 @@ impl ThreadView {
                 !self.is_subagent()
                     && metadata.session_link().is_some()
                     && metadata.session_id.as_ref() == Some(&session_id),
-                "Select a local OpenCode session"
+                "Select a local OpenCode or Codex session"
             );
             let previous_title = metadata.title();
             let text = match &automatic {
                 Some(text) => text.clone(),
                 None => {
-                    title_source(self.thread.read(cx).entries())
+                    session_title_source(self.thread.read(cx))
                         .context("No summary or user prompt available for this thread")?
                         .1
                 }
@@ -543,6 +597,21 @@ mod tests {
             assert_eq!(request.temperature, Some(0.2));
             assert!(request.tools.is_empty());
         }
+    }
+
+    #[gpui::test]
+    fn codex_uses_only_the_latest_prompt(cx: &mut App) {
+        let entries = [
+            prompt("old task", cx),
+            prompt(&"я".repeat(900), cx),
+            prompt("/compact", cx),
+            summary(ContextCompactionStatus::Completed, "private", cx),
+        ];
+        assert_eq!(
+            codex_title_source(&entries),
+            Some(("latest user prompt", "я".repeat(MAX_EXCERPT_CHARS)))
+        );
+        assert!(codex_title_source(&entries[2..]).is_none());
     }
 
     #[gpui::test]

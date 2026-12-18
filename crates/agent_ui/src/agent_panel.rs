@@ -530,7 +530,7 @@ pub fn init(cx: &mut App) {
                         cx.write_to_clipboard(ClipboardItem::new_string(link));
                         "Session link copied"
                     } else {
-                        "Open a saved local OpenCode session first"
+                        "Open a local OpenCode or Codex session first"
                     };
                     workspace.show_toast(
                         workspace::Toast::new(
@@ -1480,7 +1480,7 @@ impl AgentPanel {
                                     .or(fallback)
                                     .filter(|entry| !entry.archived)
                                     .filter(|entry| {
-                                        !entry.agent_id.0.eq_ignore_ascii_case("opencode")
+                                        entry.session_agent().is_none()
                                             || info.work_dirs.as_ref().is_none_or(|paths| {
                                                 &PathList::deserialize(paths) == entry.folder_paths()
                                             })
@@ -4222,7 +4222,7 @@ impl AgentPanel {
         {
             view.update(cx, |view, cx| view.generate_opencode_title(window, cx));
         } else {
-            Self::show_deferred_toast(&self.workspace, "Could not load the OpenCode thread", cx);
+            Self::show_deferred_toast(&self.workspace, "Could not load the agent thread", cx);
         }
     }
 
@@ -5883,7 +5883,7 @@ impl AgentPanel {
                                     });
                                 }
 
-                                if move_thread::is_opencode(conversation_view.read(cx), cx) {
+                                if move_thread::supports_move(conversation_view.read(cx), cx) {
                                     if conversation_view.read(cx).root_thread_view().is_some() {
                                         if can_copy_session_link
                                             && let Some(view) =
@@ -6394,7 +6394,7 @@ impl AgentPanel {
             .into_any_element()
         });
 
-        let opencode_conversation = self
+        let linked_conversation = self
             .visible_conversation_view()
             .filter(|_| self.session_link(cx).is_some())
             .cloned();
@@ -6448,7 +6448,7 @@ impl AgentPanel {
                         .flex_none()
                         .gap_1()
                         .children(sandbox_status)
-                        .when_some(opencode_conversation, |this, conversation| {
+                        .when_some(linked_conversation, |this, conversation| {
                             let thread_id = conversation.read(cx).thread_id;
                             let can_generate = conversation
                                 .read(cx)

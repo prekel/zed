@@ -1,15 +1,15 @@
-# Moving OpenCode threads in Zed
+# Moving OpenCode and Codex threads in Zed
 
-This branch builds on Zed v1.32.0. It targets OpenCode 2.5.1 configured as a local external agent named OpenCode with the single argument `acp`. Open a single Git worktree root and create the destination worktree first.
+This branch builds on Zed v1.33.0. It supports OpenCode (tested with 2.5.1, command `opencode acp`) and Codex (tested with `@agentclientprotocol/codex-acp` 2.16.1 and Codex 0.178.0). Use a local agent named OpenCode, codex-acp or Codex. Open a single Git worktree root and create the destination worktree in the same repository first.
 
 Follow the [Linux development guide](https://zed.dev/docs/development/linux) to install the system dependencies. With Rust, Git, Python 3 and OpenCode on PATH, run these commands from the repository root.
 
 ```sh
-./experiments/build-zed-local.sh --locked
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=5 ./experiments/build-zed-local.sh --locked --features util/debug-embed
 python3 experiments/demo.py
 ```
 
-Both launchers use `target/debug/zed` by default. To keep this build available after `cargo clean`, run `ln target/debug/zed experiments/zed-v1.32.0` before cleaning. The launcher uses this saved executable only when the default binary is missing. To select a specific build, set `TEST_ZED` to its absolute path.
+Both launchers use `target/debug/zed` by default. To keep this build available after `cargo clean`, run `ln target/debug/zed experiments/zed-v1.33.0` before cleaning. The launcher uses this saved executable only when the default binary is missing. To select a specific build, set `TEST_ZED` to its absolute path.
 
 The demo uses three temporary Git worktrees, a separate OpenCode database, an isolated Zed profile and a deterministic local model. The real OpenCode executable handles ACP, session management and file tools.
 
@@ -19,23 +19,31 @@ The demo uses three temporary Git worktrees, a separate OpenCode database, an is
 4. Send `SECOND-TURN`. Check that the agent read the marker in `other` and wrote `other/created.txt` only. The temporary root is printed by the demo.
 5. Check the original session ID in `trace.jsonl` under that root.
 
-To use the build with your usual OpenCode data, run `./experiments/run-zed-local.sh /absolute/path/to/worktree`. This creates a separate Zed profile. You can import OpenCode sessions via **Import Threads**, then open a session from history before moving it. Requests in this profile use your configured model and may incur charges.
+To use the build with your usual agent data, run `./experiments/run-zed-local.sh /absolute/path/to/worktree`. This creates a separate Zed profile. On first launch the script registers `opencode` and `codex-acp` if they are on PATH. It leaves existing settings alone. You can import OpenCode sessions via **Import Threads**, then open a session from history before moving it. Requests in this profile use your configured model and may incur charges.
 
 ## Local session links
 
-Right-click a saved OpenCode thread in the sidebar and choose **Copy Session ID** for its raw OpenCode ID or **Copy Session Link** for a link such as `zed://agent/session/ses_abc123`. Both commands are also in the thread menu. The link icon in the header copies the link to the current session.
+Right-click a saved OpenCode or Codex thread in the sidebar and choose **Copy Session ID** for its raw ID or **Copy Session Link** for a link such as `zed://agent/session/opencode/ses_abc123` or `zed://agent/session/codex/THREAD_ID`. Older links without an agent name still open OpenCode sessions. Both commands are also in the thread menu. The link icon in the header copies the link to the current session.
 
 Paste a link into the Command Palette and press Enter, or click a Markdown link such as `[Open session](zed://agent/session/ses_abc123)` in an agent reply or a Markdown preview. From the repository root, `./experiments/run-zed-local.sh 'zed://agent/session/ses_abc123'` sends a link to the experimental profile. Replace the example ID with a real one.
 
-Links contain only the session ID. Zed looks up the current folder in the selected profile, so links survive worktree moves. They work for local, single-folder OpenCode sessions in that profile. Import missing sessions and restore archived threads before opening them. Links do not share conversations over the network. The launch script leaves the system handler for `zed://` unchanged.
+New links contain the agent name and session ID. Zed looks up the current folder in the selected profile, so links survive worktree moves. They work for local, single-folder OpenCode and Codex sessions in that profile. Import missing sessions and restore archived threads before opening them. Links do not share conversations over the network. The launch script leaves the system handler for `zed://` unchanged.
 
-Only idle conversations can be moved. Zed verifies the destination of `opencode api session.move` with `session.get`, saves the same thread ID, then calls ACP `session/load`. Files stay in place. Absolute paths in the conversation can still reach the original worktree. If loading fails after a move, use Retry in the destination. An interruption between the OpenCode and Zed writes can leave their locations out of sync. Verify the directory with `opencode api session.get --param sessionID=ID` before continuing.
+## Moving a thread
 
-## Generate OpenCode titles
+Only idle conversations can be moved. Open the Codex thread, wait for the last response, then choose **Move Thread to Worktree…** from the sidebar context menu. Pick the target by folder or branch name. Ask the agent to read a relative path such as `marker.txt` and check its contents. No files, branches or uncommitted changes are transferred. Absolute paths in the conversation can still reach the original worktree.
 
-Right-click a saved local OpenCode session in the sidebar and choose **Generate Title** or click the sparkle button next to the session link in the header. Hover to see the model and, for loaded sessions, the excerpt. Clicking sends the request immediately. Zed opens the selected session if needed. Hovering alone sends nothing.
+Codex can retain the writer lock after ACP closes the session. Zed waits for close, records the destination and reloads the same ID with the new working directory on the same adapter. Other threads in the destination keep their own connection. If loading fails, use **Retry** in the destination. A disconnected adapter gets replaced. A move interrupted before reload may leave Codex's own last directory unchanged until the next successful open in Zed.
 
-Zed reads the latest completed ACP compaction and prefers its Objective or Goal section. It uses a plain summary when those headings are absent, or the first user text when no usable summary exists. The excerpt is limited to 500 characters. It may contain sensitive text. The request contains only title instructions and the selected excerpt. Zed never runs `/compact` for this action. Existing summaries can be stale and may use a different language from the original question.
+For OpenCode, Zed verifies the destination of `opencode api session.move` with `session.get`, saves the same thread ID, then calls ACP `session/load`. If loading fails after a move, use Retry in the destination. An interruption between the OpenCode and Zed writes can leave their locations out of sync. Verify the directory with `opencode api session.get --param sessionID=ID` before continuing.
+
+## Generate OpenCode and Codex titles
+
+Right-click a saved local OpenCode or Codex session in the sidebar and choose **Generate Title** or click the sparkle button next to the session link in the header. Hover to see the model and, for loaded sessions, the excerpt. Clicking sends the request immediately. Zed opens the selected session if needed. Hovering alone sends nothing.
+
+For Codex, Zed uses up to 500 characters of the latest user text, skipping slash commands. The tested adapter signals compaction without a usable summary. Zed uses the same excerpt rule for manual and automatic generation, and syncs titles through ACP when the adapter supports it.
+
+For OpenCode, Zed reads the latest completed ACP compaction and prefers its Objective or Goal section. It uses a plain summary when those headings are absent, or the first user text when no usable summary exists. The excerpt is limited to 500 characters. It may contain sensitive text. The request contains only title instructions and the selected excerpt. Zed never runs `/compact` for this action. Existing summaries can be stale and may use a different language from the original question.
 
 Set `agent.thread_summary_model` to choose a model. If only `agent.commit_message_model` is set, Zed uses it. Otherwise Zed uses its normal title model selection. If an explicitly selected summary or commit model is unavailable, the action stops before sending any text. The result uses the same persistence path as manual rename in Zed. The session ID stays unchanged.
 
@@ -43,7 +51,7 @@ In the isolated demo, the title provider runs on localhost. Try generating a tit
 
 ### Customize the title prompt
 
-Set `agent.opencode_title_prompt` in your Zed user settings. For example, to request short titles in Russian, add this key to your existing `agent` object.
+Set `agent.opencode_title_prompt` in your Zed user settings. This setting applies to both agents. For example, to request short titles in Russian, add this key to your existing `agent` object.
 
 ```json
 {
@@ -57,17 +65,40 @@ Saving the file changes the system prompt for the next manual or automatic title
 
 ### Automatic title updates
 
-Right-click a saved local OpenCode session or use its **…** menu and check **Auto-update Title**. The sparkle button takes the accent color. The setting is off by default and follows the Zed thread across restarts and worktree moves. Edit the title manually to pin it, or uncheck the menu item to keep the current title. Clicking the sparkle button still generates a title once.
+Right-click a saved local OpenCode or Codex session or use its **…** menu and check **Auto-update Title**. Right-clicking the sparkle button toggles the same option. The button takes the accent color when enabled. The setting is off by default and follows the Zed thread across restarts and worktree moves. Edit the title manually to pin it, or uncheck the menu item to keep the current title. Clicking the sparkle button still generates a title once.
 
-While Zed is connected, a new automatic compaction can send up to 500 characters from **Objective** (or **Goal**) and **Work State → Active** to the title model above. That text can be sensitive and the configured provider may charge for each request. Zed skips unrecognized summaries, failed compactions, history replay and consecutive identical excerpts in the same view. It never uses the first prompt as an automatic fallback. OpenCode 2.5.1 sends no reason in its standard ACP compaction update, so Zed identifies manual `/compact` turns from the submitted command.
+For Codex, automatic compaction triggers a title request using the latest user text described above. For OpenCode, while Zed is connected, a new automatic compaction can send up to 500 characters from **Objective** (or **Goal**) and **Work State → Active** to the title model above. That text can be sensitive and the configured provider may charge for each request. Zed skips unrecognized summaries, failed compactions, history replay and consecutive identical excerpts in the same view. It never uses the first prompt as an automatic fallback. OpenCode 2.5.1 sends no reason in its standard ACP compaction update, so Zed identifies manual `/compact` turns from the submitted command.
 
 For an offline check in the demo, send `FIRST-TURN`, enable the option, send `HIGH-USAGE`, wait for the response, then send `Next input`. The local provider reports a nearly full context and real OpenCode compacts it. Expect **Worktree validation** and one request in the fixture’s `title-requests.jsonl`. A manual `/compact` and reopening the session should leave that count unchanged.
+
+### Optional OpenCode plugin
+
+If the separate `opencode-auto-title` plugin is installed in OpenCode, use `/retitle` once or `/auto-title on` after the initial title. Use `/auto-title off` to stop. The plugin uses the session model. Zed’s sparkle button uses the Zed provider independently. Enable just one automatic generator per thread to avoid duplicate charges. A local Zed title override can hide server titles. Run this check from the Zed checkout with the path to the plugin checkout.
+
+```sh
+bash experiments/virtual-display.sh python3 -u experiments/sidebar_smoke.py --title-plugin "$HOME/opencode-auto-title"
+```
 
 ## Stable builds
 
 The fork’s GitHub Actions workflow packages the Stable channel and disables automatic updates from upstream. Download updates from [the fork’s releases](https://github.com/prekel/zed/releases). Close other Stable instances before launching. The default profile shares the official Stable database. Dev uses a separate database, so use **Import Threads** to find existing OpenCode sessions. Local Zed overrides and opt-ins from Dev stay in that profile.
 
 For an isolated Linux test of an extracted release, set `TEST_ZED` to the absolute path of `Zed/libexec/zed-editor` and `ZED_TEST_CHANNEL=stable` when running the GUI scripts below.
+
+## Codex tests
+
+Install the test adapter and CLI in an isolated prefix with Node.js 24 and npm. The GUI scripts use temporary profiles, a real ACP adapter, a local Responses server and a separate local title model. They require the Linux GUI tools listed below.
+
+```sh
+npm install --prefix "$HOME/.cache/zed-codex-test" --ignore-scripts --no-audit --no-fund @agentclientprotocol/codex-acp@2.16.1 @openai/codex@0.178.0
+export PATH="$HOME/.cache/zed-codex-test/node_modules/.bin:$PATH"
+export TEST_ZED="$PWD/target/debug/zed"
+bash experiments/virtual-display.sh python3 -u experiments/codex_smoke.py
+bash experiments/virtual-display.sh python3 -u experiments/codex_smoke.py --auto-title
+bash experiments/virtual-display.sh python3 -u experiments/codex_smoke.py --faults
+```
+
+The regular test moves main → other → third → main, restarts Zed and opens the session link. It checks relative reads and writes, history, tool outputs, title and IDs. It then copies the ID and link from the inactive thread’s sidebar menu and switches back using the Command Palette. The fault variant also tries moving during a request, removes the selected worktree, injects a failed load and terminates the adapter. The auto-title variant checks compaction and the exact excerpt received by the provider. Run `ZED_TEST_CODEX=1 python3 experiments/demo.py` on a graphical desktop to try it manually. Use Ctrl+Alt+O to start the thread and the same sidebar actions as in the OpenCode demo. The Codex tool writes `observed.txt`.
 
 ## Regression tests
 

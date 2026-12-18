@@ -399,9 +399,9 @@ actions!(
         ImportThreadsFromOtherChannels,
         /// Starts a new terminal thread.
         NewTerminalThread,
-        /// Moves the idle OpenCode thread to another local Git worktree.
+        /// Moves the idle OpenCode or Codex thread to another local Git worktree.
         MoveThreadToWorktree,
-        /// Copies a link to the current local OpenCode session.
+        /// Copies a link to the current local OpenCode or Codex session.
         CopySessionLink,
     ]
 );

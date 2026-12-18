@@ -27,14 +27,15 @@ if args[:2] == ["api", "session.move"] and (root / "lost-ack").exists():
     sys.exit("Injected lost acknowledgment after real move")
 if args != ["acp"]:
     os.execvp("opencode", ["opencode", *args])
-child = subprocess.Popen(["opencode", *args], stdin=subprocess.PIPE)
+command = [os.environ["ZED_FIXTURE_CODEX"]] if "ZED_FIXTURE_CODEX" in os.environ else ["opencode", *args]
+child = subprocess.Popen(command, stdin=subprocess.PIPE)
 try:
     for line in sys.stdin.buffer:
         msg = json.loads(line)
         method = msg.get("method")
-        if method in ("session/load", "session/prompt", "session/close"):
+        if method in ("session/resume", "session/load", "session/prompt", "session/close", "session/set_title"):
             trace(msg)
-        if method == "session/load":
+        if method in ("session/load", "session/resume"):
             if (root / "crash").exists():
                 sys.exit(1)
             if (root / "fail-load").exists():

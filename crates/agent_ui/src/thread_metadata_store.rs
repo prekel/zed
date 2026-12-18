@@ -372,15 +372,24 @@ impl ThreadMetadata {
         self.session_id.is_none()
     }
 
+    pub fn session_agent(&self) -> Option<&'static str> {
+        if self.agent_id.as_ref().eq_ignore_ascii_case("opencode") {
+            Some("opencode")
+        } else if agent_servers::is_codex_agent(self.agent_id.as_ref()) {
+            Some("codex")
+        } else {
+            None
+        }
+    }
+
     pub fn session_link(&self) -> Option<String> {
         if self.archived
             || self.remote_connection.is_some()
-            || !self.agent_id.as_ref().eq_ignore_ascii_case("opencode")
             || self.folder_paths().paths().len() != 1
         {
             return None;
         }
-        client::agent_session_url(&self.session_id.as_ref()?.0)
+        client::agent_session_url(self.session_agent()?, &self.session_id.as_ref()?.0)
     }
 
     pub fn display_title(&self) -> SharedString {
@@ -2343,7 +2352,15 @@ mod tests {
         assert!(metadata.session_link().is_none());
         metadata.agent_id = AgentId::new("OpenCode");
         let link = metadata.session_link().expect("local OpenCode link");
-        assert_eq!(link, "zed://agent/session/ses_link_1");
+        assert_eq!(link, "zed://agent/session/opencode/ses_link_1");
+        let mut codex = metadata.clone();
+        codex.agent_id = AgentId::new("codex-acp");
+        assert_eq!(
+            codex.session_link().as_deref(),
+            Some("zed://agent/session/codex/ses_link_1")
+        );
+        codex.archived = true;
+        assert!(codex.session_link().is_none());
         let store = cx.update(|cx| ThreadMetadataStore::global(cx));
         store.update(cx, |store, cx| store.save(metadata.clone(), cx));
         let moved = PathList::new(&[Path::new("/other")]);

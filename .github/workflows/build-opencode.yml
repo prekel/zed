@@ -2,7 +2,7 @@ name: Build Zed with OpenCode worktree moves
 
 on:
   push:
-    branches: [opencode-move-thread-v1.32.0]
+    branches: [opencode-move-thread-v1.33.0]
   workflow_dispatch:
 
 permissions:
@@ -41,7 +41,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.ref == 'refs/heads/main' && 'opencode-move-thread-v1.32.0' || github.sha }}
+          ref: ${{ github.ref == 'refs/heads/main' && 'opencode-move-thread-v1.33.0' || github.sha }}
           persist-credentials: false
 
       - name: Install Linux dependencies
