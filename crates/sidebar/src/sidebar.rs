@@ -139,6 +139,13 @@ struct SerializedSidebar {
     active_view: SerializedSidebarView,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum SessionLinkAction {
+    Open,
+    Import,
+    Restore(ThreadId),
+}
+
 #[derive(Debug, Default)]
 enum SidebarView {
     #[default]
@@ -4222,20 +4229,97 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The URL handler still holds the MultiWorkspace update while dispatching.
+        cx.defer_in(window, move |sidebar, window, cx| {
+            sidebar.follow_session_link(
+                agent,
+                acp::SessionId::new(session_id),
+                SessionLinkAction::Open,
+                window,
+                cx,
+            );
+        });
+    }
+
+    fn follow_session_link(
+        &mut self,
+        agent: &'static str,
+        session_id: acp::SessionId,
+        action: SessionLinkAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active) = self.active_workspace(cx) else {
+            return;
+        };
+        let notify = active.downgrade();
         let store = ThreadMetadataStore::global(cx);
         let loaded = store.read(cx).reload_task();
         let fs = <dyn fs::Fs>::global(cx);
         let multi = self.multi_workspace.clone();
         cx.spawn_in(window, async move |sidebar, cx| {
             loaded.await;
-            let session_id = acp::SessionId::new(session_id);
-            let metadata = store
-                .read_with(cx, |store, _| store.entry_by_session(&session_id).cloned())
-                .context("Session not found in this profile. Import the thread first.")?;
-            anyhow::ensure!(!metadata.archived, "Restore this thread from history first");
+            let existing =
+                store.read_with(cx, |store, _| store.entry_by_session(&session_id).cloned());
+            let importing = existing.is_none();
+            let offer = |message, label, action| {
+                struct SessionLinkToast;
+                let sidebar = sidebar.clone();
+                let session_id = session_id.clone();
+                Toast::new(NotificationId::unique::<SessionLinkToast>(), message).on_click(
+                    label,
+                    move |window, cx| {
+                        sidebar
+                            .update(cx, |sidebar, cx| {
+                                sidebar.follow_session_link(
+                                    agent,
+                                    session_id.clone(),
+                                    action,
+                                    window,
+                                    cx,
+                                )
+                            })
+                            .log_err();
+                    },
+                )
+            };
+            let mut metadata = if let Some(metadata) = existing {
+                anyhow::ensure!(
+                    metadata.session_agent() == Some(agent),
+                    "This link is for {agent}, but the session is saved under {}.",
+                    metadata.agent_id
+                );
+                if metadata.archived && action != SessionLinkAction::Restore(metadata.thread_id) {
+                    let toast = offer(
+                        "This session is in thread history.",
+                        "Restore and Open",
+                        SessionLinkAction::Restore(metadata.thread_id),
+                    );
+                    active.update(cx, |workspace, cx| workspace.show_toast(toast, cx));
+                    return Ok(());
+                }
+                metadata
+            } else if action == SessionLinkAction::Import {
+                cx.update(|_, cx| {
+                    agent_ui::find_session_for_import(&active, agent, session_id.clone(), cx)
+                })??
+                .await?
+            } else {
+                let toast = offer(
+                    "This session isn’t in this Zed profile. Import it from the local agent?",
+                    "Import and Open",
+                    SessionLinkAction::Import,
+                );
+                active.update(cx, |workspace, cx| workspace.show_toast(toast, cx));
+                return Ok(());
+            };
             anyhow::ensure!(
-                metadata.session_agent() == Some(agent) && metadata.session_link().is_some(),
-                "No matching local session for this agent"
+                metadata.remote_connection.is_none(),
+                "This session is remote. Open it from its remote workspace."
+            );
+            anyhow::ensure!(
+                metadata.folder_paths().paths().len() == 1,
+                "Session links require a project with exactly one local folder."
             );
             let path = metadata
                 .folder_paths()
@@ -4265,27 +4349,45 @@ impl Sidebar {
                             cx,
                         )
                     })?
-                    .await?
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "Could not open {}. Open the folder and try the link again.",
+                            path.display()
+                        )
+                    })?
             };
             sidebar.update_in(cx, |sidebar, window, cx| {
+                let current = store.read(cx).entry_by_session(&session_id);
                 anyhow::ensure!(
-                    store
-                        .read(cx)
-                        .entry_by_session(&session_id)
-                        .is_some_and(|current| {
-                            current.thread_id == metadata.thread_id
-                                && current.session_agent() == Some(agent)
-                                && current.session_link().is_some()
-                                && current.folder_paths() == metadata.folder_paths()
-                        })
-                        && workspace_path_list(&workspace, cx) == *metadata.folder_paths(),
-                    "Session location changed. Open the link again."
+                    workspace_path_list(&workspace, cx) == *metadata.folder_paths()
+                        && match current {
+                            None => importing,
+                            Some(current) =>
+                                !importing
+                                    && current.thread_id == metadata.thread_id
+                                    && current.agent_id == metadata.agent_id
+                                    && current.remote_connection.is_none()
+                                    && current.archived == metadata.archived
+                                    && current.folder_paths() == metadata.folder_paths(),
+                        },
+                    "Session or workspace changed. Open the link again."
                 );
+                if metadata.archived {
+                    metadata.archived = false;
+                    store.update(cx, |store, cx| {
+                        if importing {
+                            store.save(metadata.clone(), cx);
+                        } else {
+                            store.unarchive(metadata.thread_id, cx);
+                        }
+                    });
+                }
                 sidebar.activate_thread(metadata, &workspace, true, window, cx);
                 anyhow::Ok(())
             })?
         })
-        .detach_and_prompt_err("Open session", window, cx, |_, _, _| None);
+        .detach_and_notify_err(notify, window, cx);
     }
 
     fn with_open_session(

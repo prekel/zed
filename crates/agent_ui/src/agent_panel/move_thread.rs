@@ -17,7 +17,7 @@ fn connection(view: &ConversationView, cx: &App) -> Option<Rc<dyn AgentConnectio
 
 pub(super) fn supports_move(view: &ConversationView, cx: &App) -> bool {
     connection(view, cx).is_some_and(|connection| {
-        connection.telemetry_id().eq_ignore_ascii_case("opencode")
+        agent_servers::is_opencode_agent(&connection.telemetry_id())
             || agent_servers::is_codex_agent(connection.agent_id().as_ref())
     })
 }
@@ -30,7 +30,7 @@ pub(crate) async fn moved_directory(
     paths: &PathList,
     cx: &mut AsyncWindowContext,
 ) -> Option<PathBuf> {
-    if !connection.telemetry_id().eq_ignore_ascii_case("opencode") {
+    if !agent_servers::is_opencode_agent(&connection.telemetry_id()) {
         return None;
     }
     let session = Session::new(connection.clone(), id.clone(), paths).ok()?;
@@ -248,7 +248,7 @@ impl Session {
             });
         }
         ensure!(
-            connection.telemetry_id().eq_ignore_ascii_case("opencode"),
+            agent_servers::is_opencode_agent(&connection.telemetry_id()),
             "Only OpenCode and Codex threads can be moved"
         );
         let connection = connection

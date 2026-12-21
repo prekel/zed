@@ -18,6 +18,13 @@ pub const GEMINI_ID: &str = "gemini";
 pub const CLAUDE_AGENT_ID: &str = "claude-acp";
 pub const CODEX_ID: &str = "codex-acp";
 
+pub const OPENCODE_ID: &str = "opencode";
+pub const LEGACY_OPENCODE_ID: &str = "opencode-v2";
+
+pub fn is_opencode_agent(id: &str) -> bool {
+    id.eq_ignore_ascii_case(OPENCODE_ID) || id.eq_ignore_ascii_case(LEGACY_OPENCODE_ID)
+}
+
 pub fn is_codex_agent(id: &str) -> bool {
     id.eq_ignore_ascii_case(CODEX_ID) || id.eq_ignore_ascii_case("codex")
 }

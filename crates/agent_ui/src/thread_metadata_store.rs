@@ -373,8 +373,8 @@ impl ThreadMetadata {
     }
 
     pub fn session_agent(&self) -> Option<&'static str> {
-        if self.agent_id.as_ref().eq_ignore_ascii_case("opencode") {
-            Some("opencode")
+        if agent_servers::is_opencode_agent(self.agent_id.as_ref()) {
+            Some(agent_servers::OPENCODE_ID)
         } else if agent_servers::is_codex_agent(self.agent_id.as_ref()) {
             Some("codex")
         } else {
@@ -1050,6 +1050,15 @@ impl ThreadMetadataStore {
                 .or_default()
                 .insert(metadata.thread_id);
         }
+    }
+
+    pub(crate) fn can_change_agent(&self, id: ThreadId) -> bool {
+        !self.moving_threads.contains(&id)
+            && !self.in_flight_archives.contains_key(&id)
+            && !self
+                .conversation_subscriptions
+                .values()
+                .any(|(open, _)| *open == id)
     }
 
     pub(crate) fn begin_move(&mut self, id: ThreadId, view: gpui::EntityId) -> anyhow::Result<()> {

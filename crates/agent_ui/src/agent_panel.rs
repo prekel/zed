@@ -1471,7 +1471,7 @@ impl AgentPanel {
                     }) {
                         Ok(Some((store, reload_task))) => {
                             reload_task.await;
-                            let thread_id = store.read_with(cx, |store, _cx| {
+                            let thread = store.read_with(cx, |store, _cx| {
                                 let primary = info.thread_id.and_then(|tid| store.entry(tid));
                                 let fallback = info.session_id.as_ref().and_then(|sid| {
                                     store.entry_by_session(&acp_v2::SessionId::new(sid.clone()))
@@ -1485,10 +1485,10 @@ impl AgentPanel {
                                                 &PathList::deserialize(paths) == entry.folder_paths()
                                             })
                                     })
-                                    .map(|entry| entry.thread_id)
+                                    .map(|entry| (entry.thread_id, entry.agent_id.clone()))
                             });
-                            match thread_id {
-                                Some(thread_id) => Some((info, thread_id)),
+                            match thread {
+                                Some((thread_id, agent_id)) => Some((info, thread_id, agent_id)),
                                 None => {
                                     log::info!(
                                         "last active thread is archived or missing, skipping restoration"
@@ -1545,8 +1545,14 @@ impl AgentPanel {
                     // backend; otherwise fall back to the serialized
                     // selection, then the global last-used agent.
                     // Keep a session's agent so users can resume it after reinstalling the agent.
-                    let restored_thread_agent = thread_to_restore.as_ref().and_then(|(info, _)| {
-                        let agent = clamp(info.agent_type.clone());
+                    let restored_thread_agent = thread_to_restore.as_ref().and_then(|(info, _, agent_id)| {
+                        // An explicit switch in another workspace can outlive the panel snapshot.
+                        let agent = clamp(if info.agent_type.id().as_ref() == agent_servers::LEGACY_OPENCODE_ID
+                            && agent_id.as_ref() == agent_servers::OPENCODE_ID {
+                            Agent::from(agent_id.clone())
+                        } else {
+                            info.agent_type.clone()
+                        });
                         (info.session_id.is_some() || panel.should_restore_agent(&agent, cx))
                             .then_some(agent)
                     });
@@ -1574,7 +1580,7 @@ impl AgentPanel {
                             window,
                             cx,
                         );
-                    } else if let Some((info, thread_id)) = thread_to_restore {
+                    } else if let Some((info, thread_id, _)) = thread_to_restore {
                         let agent = panel.selected_agent.clone();
                         panel.load_agent_thread(
                             agent,

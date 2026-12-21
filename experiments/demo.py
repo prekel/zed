@@ -10,7 +10,7 @@ base = Path(__file__).resolve().parent
 zed = root / "XDG_DATA_HOME/zed/config"
 zed.mkdir(parents=True)
 env["LOCAL_TITLE_API_KEY"] = "mock-key"
-agent = "OpenCode"
+agent = "opencode-v2" if os.getenv("ZED_TEST_LEGACY_OPENCODE") else "OpenCode"
 if os.getenv("ZED_TEST_CODEX"):
     from codex_fixture import configure
     configure()
@@ -78,6 +78,6 @@ try:
         opened = target if target.startswith("zed://agent/session/") else root / target
         (base / "restart-demo").unlink()
 finally:
-    if agent == "OpenCode":
+    if agent in ("OpenCode", "opencode-v2"):
         subprocess.run(["opencode", "service", "stop"], env=env, cwd=main)
     llm.shutdown()

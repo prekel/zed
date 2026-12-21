@@ -3,6 +3,8 @@ use std::time::Duration;
 use acp_thread::AgentSessionListRequest;
 use agent::ThreadStore;
 use agent_client_protocol::v2::schema as acp;
+use agent_servers::{LEGACY_OPENCODE_ID, OPENCODE_ID};
+use anyhow::Context as _;
 use chrono::Utc;
 use collections::{HashMap, HashSet};
 use db::kvp::Dismissable;
@@ -349,6 +351,24 @@ impl ThreadImportModal {
         cx.emit(DismissEvent);
     }
 
+    fn switch_legacy_threads(&mut self, cx: &mut Context<Self>) {
+        let switched = ThreadMetadataStore::global(cx).update(cx, |store, cx| {
+            let (threads, _) = legacy_opencode_threads(store, &self.sessions_by_agent);
+            let count = threads.len();
+            store.save_all(threads, cx);
+            count
+        });
+        let toast = StatusToast::new(
+            format!("Switched {switched} legacy threads to OpenCode."),
+            cx,
+            |toast, _| toast.dismiss_button(true),
+        );
+        self.workspace
+            .update(cx, |workspace, cx| workspace.toggle_status_toast(toast, cx))
+            .log_err();
+        cx.emit(DismissEvent);
+    }
+
     fn import_threads(
         &mut self,
         _: &menu::SecondaryConfirm,
@@ -375,6 +395,7 @@ impl ThreadImportModal {
                 self.agent_is_selectable(&sessions.agent_id)
                     && !self.unchecked_agents.contains(&sessions.agent_id)
             })
+            .sorted_by_key(|group| group.agent_id.as_ref() == LEGACY_OPENCODE_ID)
             .cloned()
             .collect::<Vec<_>>();
         let threads = collect_importable_threads(selected_sessions_by_agent, existing_sessions);
@@ -437,6 +458,11 @@ impl Render for ThreadImportModal {
         let disabled_import_thread =
             self.is_importing || !has_agents || !self.has_checked_selectable_agent();
 
+        let (switchable, legacy_count) = legacy_opencode_threads(
+            ThreadMetadataStore::global(cx).read(cx),
+            &self.sessions_by_agent,
+        );
+        let canonical = self.agent_import_statuses.get(&AgentId::new(OPENCODE_ID));
         let agent_rows = self
             .agent_entries
             .iter()
@@ -501,7 +527,7 @@ impl Render for ThreadImportModal {
                             importable_count: count,
                         } => {
                             let label: SharedString = if count == 0 {
-                                "No threads".into()
+                                "No new threads".into()
                             } else {
                                 format!("{} threads", count).into()
                             };
@@ -586,6 +612,23 @@ impl Render for ThreadImportModal {
                                 .pb_1()
                                 .overflow_y_scroll()
                                 .when(has_agents, |this| this.children(agent_rows))
+                                .when(legacy_count > 0 && !matches!(canonical, Some(AgentImportStatus::Loading)), |this| {
+                                    this.child(
+                                        v_flex().mt_2().gap_1()
+                                            .child(Label::new(if canonical.is_none() {
+                                                "Install OpenCode to switch your legacy threads."
+                                            } else {
+                                                "Only closed threads with matching session IDs and folders can switch."
+                                            })
+                                                .size(LabelSize::Small).color(Color::Muted))
+                                            .child(Button::new("switch-legacy-opencode",
+                                                format!("Switch to OpenCode ({} of {legacy_count} legacy threads)", switchable.len()))
+                                                .style(ButtonStyle::Filled)
+                                                .end_icon(Icon::new(IconName::ArrowRight).size(IconSize::XSmall))
+                                                .disabled(switchable.is_empty())
+                                                .on_click(cx.listener(|this, _, _, cx| this.switch_legacy_threads(cx))))
+                                    )
+                                })
                                 .when(!has_agents, |this| {
                                     this.child(
                                         Label::new("No external agents available.")
@@ -826,6 +869,87 @@ struct SessionByAgent {
     sessions: Vec<acp_thread::AgentSessionInfo>,
 }
 
+fn legacy_opencode_threads(
+    store: &ThreadMetadataStore,
+    sessions: &[SessionByAgent],
+) -> (Vec<ThreadMetadata>, usize) {
+    let is_legacy = |thread: &ThreadMetadata| {
+        thread.agent_id.as_ref() == LEGACY_OPENCODE_ID
+            && thread.remote_connection.is_none()
+            && thread.session_id.is_some()
+    };
+    let count = store.entries().filter(|thread| is_legacy(thread)).count();
+    let mut eligible = Vec::new();
+    if count > 0 {
+        for session in sessions
+            .iter()
+            .filter(|group| {
+                group.agent_id.as_ref() == OPENCODE_ID && group.remote_connection.is_none()
+            })
+            .flat_map(|group| &group.sessions)
+            .unique_by(|session| &session.session_id)
+        {
+            if let Some(thread) = store.entry_by_session(&session.session_id)
+                && is_legacy(thread)
+                && thread.folder_paths().paths().len() == 1
+                && session.work_dirs.as_ref() == Some(thread.folder_paths())
+                && store.can_change_agent(thread.thread_id)
+            {
+                eligible.push(ThreadMetadata {
+                    agent_id: AgentId::new(OPENCODE_ID),
+                    ..thread.clone()
+                });
+            }
+        }
+    }
+    (eligible, count)
+}
+
+pub fn find_session_for_import(
+    workspace: &Entity<Workspace>,
+    agent: &'static str,
+    session_id: acp::SessionId,
+    cx: &mut App,
+) -> anyhow::Result<Task<anyhow::Result<ThreadMetadata>>> {
+    let workspace = workspace.read(cx);
+    let project = workspace.project().read(cx);
+    anyhow::ensure!(
+        project.is_local(),
+        "Open the session's local project first."
+    );
+    let agent_id = project
+        .agent_server_store()
+        .read(cx)
+        .external_agents()
+        .filter(|id| match agent {
+            "opencode" => agent_servers::is_opencode_agent(id.as_ref()),
+            "codex" => agent_servers::is_codex_agent(id.as_ref()),
+            _ => false,
+        })
+        .min_by_key(|id| id.as_ref() != OPENCODE_ID && id.as_ref() != agent_servers::CODEX_ID)
+        .cloned()
+        .with_context(|| format!("Install {agent} in this workspace to import the session."))?;
+    let panel = workspace
+        .panel::<AgentPanel>(cx)
+        .context("Open the agent panel to import this session.")?;
+    let store = panel.read(cx).connection_store().clone();
+    let task = fetch_sessions_for_agent(agent_id, HashSet::default(), vec![store], cx);
+    Ok(cx.spawn(async move |_| {
+        let result = task.await;
+        match result.status {
+            AgentImportStatus::Ready { .. } => {}
+            AgentImportStatus::Error(error) => anyhow::bail!("Could not list {agent} sessions: {error}"),
+            _ => anyhow::bail!("{agent} does not support listing sessions."),
+        }
+        let mut groups = result.sessions_by_agent;
+        for group in &mut groups {
+            group.sessions.retain(|session| session.session_id == session_id);
+        }
+        collect_importable_threads(groups, HashSet::default()).into_iter().next()
+            .with_context(|| format!("{agent} did not list this session with a folder. Open its project and try the link again."))
+    }))
+}
+
 fn count_importable_threads_by_agent(
     sessions_by_agent: &[SessionByAgent],
     existing_sessions: &HashSet<acp::SessionId>,
@@ -1008,6 +1132,67 @@ mod tests {
             created_at,
             meta: None,
         }
+    }
+
+    #[gpui::test]
+    async fn switch_legacy_opencode_only_for_matching_local_sessions(cx: &mut TestAppContext) {
+        init_test(cx);
+        let paths = PathList::new(&[Path::new("/project")]);
+        let listed = SessionByAgent {
+            agent_id: AgentId::new(OPENCODE_ID),
+            remote_connection: None,
+            sessions: vec![make_session("ses_test", None, Some(paths), None, None)],
+        };
+        let mut legacy = listed.clone();
+        legacy.agent_id = AgentId::new(LEGACY_OPENCODE_ID);
+        let mut thread = collect_importable_threads(vec![legacy.clone()], HashSet::default())
+            .pop()
+            .expect("legacy thread");
+        thread.title_override = Some("My title".into());
+        thread.archived = false;
+        assert_eq!(
+            thread.session_link().as_deref(),
+            Some("zed://agent/session/opencode/ses_test")
+        );
+        thread.archived = true;
+
+        cx.update(|cx| {
+            ThreadMetadataStore::global(cx).update(cx, |store, cx| {
+                store.save(thread.clone(), cx);
+                let mut other = listed.clone();
+                other.sessions.first_mut().expect("session").work_dirs =
+                    Some(PathList::new(&[Path::new("/other")]));
+                let mut remote = listed.clone();
+                remote.remote_connection = Some(RemoteConnectionOptions::Mock(
+                    remote::MockConnectionOptions { id: 1 },
+                ));
+                assert!(
+                    legacy_opencode_threads(store, &[legacy, other, remote])
+                        .0
+                        .is_empty()
+                );
+                store.moving_threads.insert(thread.thread_id);
+                assert!(
+                    legacy_opencode_threads(store, std::slice::from_ref(&listed))
+                        .0
+                        .is_empty()
+                );
+                store.moving_threads.remove(&thread.thread_id);
+                let (updates, total) =
+                    legacy_opencode_threads(store, &[listed.clone(), listed.clone()]);
+                assert_eq!(total, 1);
+                assert_eq!(updates.len(), 1);
+                store.save_all(updates, cx);
+                assert_eq!(store.entries().count(), 1);
+                let saved = store.entry(thread.thread_id).expect("same thread");
+                assert_eq!(saved.agent_id.as_ref(), OPENCODE_ID);
+                assert_eq!(saved.session_id, thread.session_id);
+                assert_eq!(saved.title_override, thread.title_override);
+                assert_eq!(saved.updated_at, thread.updated_at);
+                assert!(saved.archived);
+                assert_eq!(legacy_opencode_threads(store, &[listed]).1, 0);
+            });
+        });
     }
 
     #[test]

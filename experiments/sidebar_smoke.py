@@ -315,7 +315,7 @@ try:
         ui.send((576, 50))
         assert clipboard() == f"zed://agent/session/opencode/{unrelated[1]}"
         previous = len(ui.loads())
-        ui.send((358, 149))
+        ui.send((358, 169))
     else:
         right_click(172)
     ui.wait_for(lambda: len(ui.loads()) > previous)

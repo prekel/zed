@@ -27,7 +27,14 @@ Right-click a saved OpenCode or Codex thread in the sidebar and choose **Copy Se
 
 Paste a link into the Command Palette and press Enter, or click a Markdown link such as `[Open session](zed://agent/session/ses_abc123)` in an agent reply or a Markdown preview. From the repository root, `./experiments/run-zed-local.sh 'zed://agent/session/ses_abc123'` sends a link to the experimental profile. Replace the example ID with a real one.
 
-New links contain the agent name and session ID. Zed looks up the current folder in the selected profile, so links survive worktree moves. They work for local, single-folder OpenCode and Codex sessions in that profile. Import missing sessions and restore archived threads before opening them. Links do not share conversations over the network. The launch script leaves the system handler for `zed://` unchanged.
+New links contain the agent name and session ID. Zed looks up the current folder in the selected profile, so links survive worktree moves. They work for local, single-folder OpenCode and Codex sessions in that profile. Zed opens an existing folder even if it is closed. **Import and Open** looks for a missing ID in the local agent’s session list and imports only that session. If the agent does not list it, open the original project and retry. **Restore and Open** brings an archived thread back into the sidebar. A missing folder must be restored separately. Links do not share conversations over the network. The launch script leaves the system handler for `zed://` unchanged.
+
+### Switch from OpenCode (legacy ID)
+
+Install **OpenCode** and keep **OpenCode (legacy ID)** available until you verify the switch. Close legacy threads and use **Agents Sidebar: Import Threads** → **Switch to OpenCode**. If a conversation is still open, restart Zed in a different folder and try again. The count shows how many local threads can switch. The new agent must list the same session ID and folder. The switch preserves Zed thread IDs, names, message times and archive state. Check the conversations after restarting Zed before removing the legacy agent. **Delete Thread** can delete the conversation in OpenCode.
+
+Run `bash experiments/virtual-display.sh python3 -u experiments/legacy_session_smoke.py` to check the switch, restart, import and restore using temporary profiles and real OpenCode under both agent IDs.
+To check titles, links and moves before switching, run `ZED_TEST_LEGACY_OPENCODE=1 bash experiments/virtual-display.sh python3 -u experiments/sidebar_smoke.py --title --session-link`.
 
 ## Moving a thread
 
